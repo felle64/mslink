@@ -9,12 +9,20 @@ difference: iOS cannot use a USB K+DCAN cable, so MSLink comes with a small
 
 ```
 DME ──K-line (DS2, 9600 8E1)── ESP32 bridge ──BLE── iPhone app
+                                     ├──Wi-Fi── any browser (http://192.168.4.1)
+                                     └──ESP-NOW── round gauge (bmw_esp/tempgague)
 ```
+
+**Quick test without the app:** join the Wi-Fi network **MSLink** (password
+`mslink123`) and open **http://192.168.4.1** in Safari. The bridge serves a
+small web page with live gauges, recording to CSV, ident, fault memory and a
+raw DS2 request box. See [CLAUDE.md](CLAUDE.md) for flashing steps.
 
 ## What's in the repo
 
 | Path | What |
 |---|---|
+| `firmware/web/index.html` | Browser UI served by the bridge over Wi-Fi (gzipped into the firmware at build time) |
 | `firmware/` | ESP32 bridge (PlatformIO, NimBLE). It handles K-line echo, DS2 framing by length byte, checksum and polling. Drives either an L9637D transceiver (ESP32, C3, S3) or **your existing K+DCAN USB cable** on an ESP32-S3 (USB host: FTDI, CH340, CP210x). |
 | `Packages/DS2Kit/` | Swift package: DS2 frames, bridge protocol, ECU profiles, CSV logs, replay, fault memory and the dyno maths. No iOS dependencies, so it is tested on Linux. |
 | `App/` | SwiftUI iOS app (iOS 17+). The Xcode project is generated from `project.yml` with XcodeGen. |

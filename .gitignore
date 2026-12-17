@@ -10,3 +10,4 @@ App/Generated/
 # PlatformIO
 firmware/.pio/
 firmware/.vscode/
+firmware/include/web_index.h

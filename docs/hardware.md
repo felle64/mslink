@@ -136,6 +136,23 @@ is the single pin in the row by itself, not one of the pair. After that the
 device only works while the OBD flap is closed. Feed the bridge from pin 5,
 not pin 6, so it turns off with the ignition.
 
+## Web page over Wi-Fi
+
+The bridge also runs a Wi-Fi access point, so a phone can use it from a
+browser. You don't need the iOS app for this, and Safari has no Web Bluetooth
+anyway.
+
+* Network: **MSLink**, password `mslink123`. iOS warns that the network has no
+  internet; stay connected anyway.
+* Page: **http://192.168.4.1**, or http://mslink.local.
+* Port 81 is a WebSocket that carries the same binary messages as BLE.
+* The AP stays on channel 1, so the ESP-NOW gauge keeps working.
+* For bench tests on home Wi-Fi, build with
+  `-DMSLINK_STA_SSID=\"name\" -DMSLINK_STA_PASS=\"pass\"`. The bridge
+  then also joins your network, and its IP is printed on the serial monitor.
+  The AP then moves to your router's channel, so the gauge only keeps working
+  if the router is on channel 1.
+
 ## Feeding the round gauge (ESP-NOW)
 
 The bridge also broadcasts live values over ESP-NOW, in the same packet format

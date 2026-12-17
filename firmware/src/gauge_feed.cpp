@@ -27,8 +27,10 @@ static bool ms42 = false;
 static const char *MS42_PARTS[] = {"1429764", "1430844", "7526753", "7500255"};
 
 void begin() {
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
+  if (WiFi.getMode() == WIFI_OFF) {  // web_ui may already have set AP_STA
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+  }
   if (esp_now_init() != ESP_OK) return;
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, BROADCAST, 6);

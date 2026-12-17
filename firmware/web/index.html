@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>MSLink</title>
+<style>
+  :root { --bg:#121214; --tile:#1a1a1e; --border:#28282e; --text:#f5f5f5; --dim:#aaa;
+          --yellow:#ffd246; --red:#ff5050; --accent:#5ac8fa; --green:#4cd964; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg);
+    padding: calc(env(safe-area-inset-top) + 10px) 14px 8px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
+  .dot.on { background: var(--green); }
+  #status { color: var(--dim); font-size: 13px; }
+  main { padding: 12px 12px calc(env(safe-area-inset-bottom) + 76px); max-width: 720px; margin: 0 auto; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; display: flex; background: #18181b;
+    border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); }
+  nav button { flex: 1; background: none; border: 0; color: var(--dim); padding: 12px 0; font-size: 14px; }
+  nav button.sel { color: var(--accent); }
+  section { display: none; } section.sel { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .tile { background: var(--tile); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+  .tile .name { color: var(--dim); font-size: 12px; }
+  .tile .val { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .unit { color: var(--dim); font-size: 13px; margin-left: 3px; }
+  .tile.warn .val { color: var(--yellow); } .tile.red .val { color: var(--red); }
+  .rpm { grid-column: 1 / -1; }
+  .bar { height: 10px; background: #222; border-radius: 5px; overflow: hidden; margin-top: 6px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .08s linear; }
+  .row { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; align-items: center; }
+  button.b { background: var(--tile); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 14px; font-size: 15px; }
+  button.b.pri { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 600; }
+  button.b.danger { color: var(--red); }
+  button.b:disabled { opacity: .4; }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12px; word-break: break-all; color: var(--dim); }
+  .kv { display: flex; justify-content: space-between; padding: 9px 0; border-bottom: 1px solid var(--border); }
+  .kv span:last-child { color: var(--dim); }
+  input[type=text] { background: var(--tile); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px; font: 14px ui-monospace, Menlo, monospace; flex: 1; min-width: 0; }
+  .note { color: var(--dim); font-size: 13px; }
+  .err { color: var(--yellow); font-size: 13px; min-height: 1em; }
+  h2 { font-size: 15px; color: var(--dim); margin: 18px 0 4px; font-weight: 500; }
+  #log { max-height: 220px; overflow: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class="dot" id="dot"></div>
+  <h1>MSLink</h1>
+  <span id="status">connecting…</span>
+</header>
+<main>
+  <section id="tab-live" class="sel">
+    <div class="row">
+      <button class="b pri" id="btnLive">Start</button>
+      <button class="b" id="btnRec" disabled>Record</button>
+      <span class="note" id="rate"></span>
+    </div>
+    <div class="grid" id="tiles"></div>
+    <h2>Last frame</h2>
+    <div class="mono" id="frame">—</div>
+    <div class="err" id="liveErr"></div>
+  </section>
+
+  <section id="tab-faults">
+    <div class="row">
+      <button class="b" id="btnIdent">Identify DME</button>
+      <button class="b" id="btnFaults">Read faults</button>
+      <button class="b danger" id="btnClear">Clear faults</button>
+    </div>
+    <div id="identOut"></div>
+    <div id="faultOut"></div>
+    <div class="err" id="faultErr"></div>
+    <p class="note">Fault entries are shown as raw bytes; the first byte is the code. Clearing is the only request here that writes to the DME.</p>
+  </section>
+
+  <section id="tab-bridge">
+    <div class="kv"><span>Firmware</span><span id="fw">—</span></div>
+    <div class="kv"><span>K-line via</span><span id="adapter">—</span></div>
+    <div class="kv"><span>OBD voltage</span><span id="vbatt">—</span></div>
+    <div class="row">
+      <label class="note"><input type="checkbox" id="echo" checked> Transceiver / cable echoes TX</label>
+      <button class="b" id="btnPing">Refresh</button>
+    </div>
+    <h2>Raw DS2 request</h2>
+    <div class="row">
+      <input type="text" id="raw" value="12 05 0B 03" autocapitalize="characters" autocorrect="off">
+      <button class="b" id="btnRaw">Send</button>
+    </div>
+    <p class="note">Address, length and data bytes; the length byte and checksum are fixed up for you. For example 12 04 00 is ident.</p>
+    <h2>Log</h2>
+    <div class="mono" id="log"></div>
+  </section>
+</main>
+<nav>
+  <button data-tab="live" class="sel">Live</button>
+  <button data-tab="faults">Faults</button>
+  <button data-tab="bridge">Bridge</button>
+</nav>
+
+<script>
+"use strict";
+// ---- protocol (same as BLE; see firmware/src/main.cpp) ----
+const M = { PING: 1, CONFIG: 2, TRANSACT: 3, STREAM: 4, STOP: 5 };
+const R = { PING: 0x81, CONFIG: 0x82, TRANSACT: 0x83, STREAM: 0x84, STOP: 0x85, ERR: 0xEE };
+const ERRS = { 1: "no echo (cable unpowered? ignition off?)", 2: "echo mismatch", 3: "DME didn't answer",
+  4: "bad length", 5: "reply cut off", 6: "bad checksum", 7: "bad request", 8: "busy (stop live data first)",
+  9: "no USB cable found" };
+const ADAPTERS = { 0: "transceiver (UART)", 1: "USB cable · FTDI", 2: "USB cable · CH340",
+  3: "USB cable · CP210x", 0xFE: "no USB cable" };
+const LIVE_REQ = [0x12, 0x05, 0x0B, 0x03, 0x1F];
+
+// MS42 general values, same map as DS2Kit's ECUProfile.ms42
+const CH = [
+  { id: "rpm", name: "Engine speed", unit: "rpm", f: b => b[3] * 256 + b[4], d: 0, max: 7000, warn: 6200, red: 6500 },
+  { id: "coolant", name: "Coolant", unit: "°C", f: b => b[11] * 0.75 - 48, d: 1, warn: 105, red: 110 },
+  { id: "oil", name: "Oil", unit: "°C", f: b => b[12] * 0.79607843 - 48, d: 1, warn: 120, red: 125 },
+  { id: "iat", name: "Intake air", unit: "°C", f: b => b[22] * 0.75 - 48, d: 1, warn: 55, red: 65 },
+  { id: "ign", name: "Timing", unit: "°", f: b => 72 - 0.375 * b[14], d: 1 },
+  { id: "maf", name: "Air mass", unit: "kg/h", f: b => (b[8] * 256 + b[9]) / 10, d: 1 },
+  { id: "load", name: "Load", unit: "%", f: b => b[19] / 2.55, d: 0 },
+  { id: "vbatt", name: "Battery", unit: "V", f: b => b[23] / 10, d: 1, warn: 12.0, red: 11.4, low: true },
+];
+
+const $ = id => document.getElementById(id);
+const hex = a => Array.from(a, x => x.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+const xor = a => a.reduce((x, y) => x ^ y, 0);
+function frame(addr, data) { const f = [addr, data.length + 3, ...data]; f.push(xor(f)); return f; }
+function log(s) { const l = $("log"); l.textContent = new Date().toLocaleTimeString() + "  " + s + "\n" + l.textContent.slice(0, 4000); }
+
+let ws, rx = new Uint8Array(0), streaming = false, wantLive = false, pending = null;
+let rec = null, frames = [], t0 = 0, errCount = 0;
+
+function connect() {
+  const host = location.hostname || "192.168.4.1";
+  ws = new WebSocket(`ws://${host}:81/`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = async () => {
+    $("dot").classList.add("on"); $("status").textContent = "connected";
+    try { await configure(); await ping(); } catch (e) { log("setup: " + e); }
+  };
+  ws.onclose = () => {
+    $("dot").classList.remove("on"); $("status").textContent = "reconnecting…";
+    streaming = false; setLiveButton();
+    if (pending) { pending.reject("disconnected"); pending = null; }
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = ev => {
+    const d = new Uint8Array(ev.data), n = new Uint8Array(rx.length + d.length);
+    n.set(rx); n.set(d, rx.length); rx = n;
+    while (rx.length >= 3) {
+      const len = rx[1] * 256 + rx[2];
+      if (rx.length < 3 + len) break;
+      onMsg(rx[0], rx.slice(3, 3 + len));
+      rx = rx.slice(3 + len);
+    }
+  };
+}
+
+function send(type, payload = []) {
+  if (!ws || ws.readyState !== 1) throw "not connected";
+  const m = new Uint8Array(3 + payload.length);
+  m[0] = type; m[1] = payload.length >> 8; m[2] = payload.length & 0xFF; m.set(payload, 3);
+  ws.send(m);
+}
+
+// One request at a time, answered by the given reply type (or 0xEE).
+function request(type, payload, replyType, timeoutMs = 2500) {
+  return new Promise((resolve, reject) => {
+    if (pending) return reject("busy");
+    const timer = setTimeout(() => { pending = null; reject("timeout"); }, timeoutMs);
+    pending = { replyType, resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } };
+    try { send(type, payload); } catch (e) { pending.reject(e); pending = null; }
+  });
+}
+
+function onMsg(type, p) {
+  if (type === R.STREAM) return onLive(p.slice(4));
+  if (type === R.ERR && streaming && !pending) {
+    errCount++; $("liveErr").textContent = `Error: ${ERRS[p[0]] || p[0]} (${errCount})`; return;
+  }
+  if (type === R.STOP && !pending) return;
+  if (pending && (type === pending.replyType || type === R.ERR)) {
+    const pd = pending; pending = null;
+    if (type === R.ERR) pd.reject(ERRS[p[0]] || "error " + p[0]); else pd.resolve(p);
+  }
+}
+
+async function configure() {
+  const baud = 9600;
+  await request(M.CONFIG, [baud >>> 24, (baud >> 16) & 255, (baud >> 8) & 255, baud & 255, 1, $("echo").checked ? 1 : 0], R.CONFIG);
+}
+async function ping() {
+  const p = await request(M.PING, [], R.PING);
+  $("fw").textContent = `${p[0]}.${p[1]}`;
+  $("vbatt").textContent = ((p[2] * 256 + p[3]) / 1000).toFixed(2) + " V";
+  $("adapter").textContent = p.length > 4 ? (ADAPTERS[p[4]] || "code " + p[4]) : "—";
+  log(`bridge fw ${p[0]}.${p[1]}, ${$("adapter").textContent}`);
+}
+
+// ---- live ----
+const tiles = {};
+for (const c of CH) {
+  const el = document.createElement("div");
+  el.className = "tile" + (c.id === "rpm" ? " rpm" : "");
+  el.innerHTML = `<div class="name">${c.name}</div><div><span class="val">—</span><span class="unit">${c.unit}</span></div>` +
+    (c.id === "rpm" ? `<div class="bar"><div></div></div>` : "");
+  $("tiles").appendChild(el); tiles[c.id] = el;
+}
+function level(c, v) {
+  const hit = t => t !== undefined && (c.low ? v <= t : v >= t);
+  return hit(c.red) ? "red" : hit(c.warn) ? "warn" : "";
+}
+function onLive(b) {
+  const now = performance.now();
+  frames.push(now); while (frames.length && now - frames[0] > 2000) frames.shift();
+  $("rate").textContent = `${(frames.length / 2).toFixed(1)} Hz`;
+  $("frame").textContent = hex(b);
+  $("liveErr").textContent = "";
+  if (b.length < 25 || b[2] !== 0xA0) return;
+  for (const c of CH) {
+    const v = c.f(b), el = tiles[c.id];
+    el.querySelector(".val").textContent = v.toFixed(c.d);
+    el.className = "tile" + (c.id === "rpm" ? " rpm " : " ") + level(c, v);
+    if (c.id === "rpm") el.querySelector(".bar > div").style.width = Math.min(100, v / c.max * 100) + "%";
+  }
+  if (rec) rec.push(`${((now - t0) / 1000).toFixed(3)},${hex(b).replace(/ /g, "")}`);
+}
+function setLiveButton() {
+  $("btnLive").textContent = streaming ? "Stop" : "Start";
+  $("btnRec").disabled = !streaming && !rec;
+}
+async function startLive() {
+  errCount = 0;
+  send(M.STREAM, [0, 0, 300 >> 8, 300 & 255, ...LIVE_REQ]);
+  streaming = true; setLiveButton();
+}
+async function stopLive() {
+  if (!streaming) return;
+  streaming = false; setLiveButton();
+  try { await request(M.STOP, [], R.STOP); } catch (e) {}
+  await new Promise(r => setTimeout(r, 150));  // let the last poll finish
+}
+$("btnLive").onclick = async () => { wantLive = !streaming; wantLive ? await startLive() : await stopLive(); };
+$("btnRec").onclick = () => {
+  if (!rec) { rec = []; t0 = performance.now(); $("btnRec").textContent = "Save log"; return; }
+  // mslink log format: the iOS app and mslive's tools can replay it
+  const csv = "t,frame\n" + rec.join("\n") + "\n";
+  rec = null; $("btnRec").textContent = "Record"; setLiveButton();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = "ms42_" + new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19) + ".csv";
+  a.click();
+};
+
+// One-off request: pauses live data, then resumes it.
+async function oneShot(data) {
+  const resume = streaming;
+  await stopLive();
+  try {
+    const f = frame(0x12, data);
+    return await request(M.TRANSACT, [1000 >> 8, 1000 & 255, ...f], R.TRANSACT);
+  } finally { if (resume) await startLive(); }
+}
+
+// ---- faults / ident ----
+$("btnIdent").onclick = async () => {
+  $("faultErr").textContent = "";
+  try {
+    const r = await oneShot([0x00]);
+    const txt = String.fromCharCode(...r.slice(3, -1).map(c => c >= 32 && c < 127 ? c : 32)).trim();
+    const pn = txt.slice(0, 7);
+    const fam = { "1429764": "MS42", "1430844": "MS42", "7526753": "MS42", "7500255": "MS42",
+      "7511570": "MS43", "7519308": "MS43", "7545150": "MS43", "7551615": "MS43" }[pn] || "unknown DME";
+    $("identOut").innerHTML = `<div class="kv"><span>Part number</span><span>${pn} · ${fam}</span></div><div class="mono">${txt}</div>`;
+  } catch (e) { $("faultErr").textContent = "Ident: " + e; }
+};
+$("btnFaults").onclick = async () => {
+  $("faultErr").textContent = "";
+  try {
+    const r = await oneShot([0x04]);
+    const p = Array.from(r.slice(3, -1)), n = p[0] || 0, body = p.slice(1);
+    let html = `<h2>${n} fault${n === 1 ? "" : "s"} stored</h2>`;
+    if (n > 0 && body.length % n === 0) {
+      const sz = body.length / n;
+      for (let i = 0; i < n; i++) {
+        const e = body.slice(i * sz, (i + 1) * sz);
+        html += `<div class="kv"><span>Code ${hex([e[0]])}</span><span class="mono">${hex(e)}</span></div>`;
+      }
+    }
+    html += `<div class="mono">${hex(r)}</div>`;
+    $("faultOut").innerHTML = html;
+  } catch (e) { $("faultErr").textContent = "Read faults: " + e; }
+};
+$("btnClear").onclick = async () => {
+  if (!confirm("Clear the DME's fault memory? Read and note the faults first.")) return;
+  try { const r = await oneShot([0x05]); $("faultOut").innerHTML = `<div class="mono">Cleared: ${hex(r)}</div>`; }
+  catch (e) { $("faultErr").textContent = "Clear: " + e; }
+};
+
+// ---- bridge ----
+$("btnPing").onclick = () => ping().catch(e => log("ping: " + e));
+$("echo").onchange = () => configure().then(() => log("echo " + ($("echo").checked ? "on" : "off"))).catch(e => log("config: " + e));
+$("btnRaw").onclick = async () => {
+  const b = $("raw").value.trim().split(/[\s,:]+/).map(x => parseInt(x, 16));
+  if (b.length < 2 || b.some(isNaN)) return log("raw: enter hex bytes, e.g. 12 04 00");
+  // Accept "12 04 00" or "12 04 00 16": rebuild length and checksum from address + data.
+  let data = b.slice(2);
+  if (b[1] === b.length && xor(b.slice(0, -1)) === b[b.length - 1]) data = b.slice(2, -1);
+  try {
+    const resume = streaming; await stopLive();
+    const f = frame(b[0], data);
+    log("→ " + hex(f));
+    try { log("← " + hex(await request(M.TRANSACT, [1000 >> 8, 1000 & 255, ...f], R.TRANSACT))); }
+    finally { if (resume) await startLive(); }
+  } catch (e) { log("raw: " + e); }
+};
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button, section").forEach(x => x.classList.remove("sel"));
+  b.classList.add("sel"); $("tab-" + b.dataset.tab).classList.add("sel");
+});
+connect();
+</script>
+</body>
+</html>

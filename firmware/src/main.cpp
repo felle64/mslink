@@ -21,6 +21,10 @@
 //   0x05 STOP                                   -> 0x85
 // Error: 0xEE [code u8] where code is one of KErr below.
 //
+// Transports: BLE (iOS app), and with MSLINK_WEB a Wi-Fi access point "MSLink"
+// whose page (web/index.html, http://192.168.4.1) speaks the same messages over
+// a WebSocket on port 81. Use one client at a time.
+//
 // Hardware: a K-line transceiver on a UART (any ESP32), or a K+DCAN USB cable
 // on the native USB port of an ESP32-S2/S3 (build flag MSLINK_USB_HOST).
 //
@@ -41,6 +45,9 @@
 #endif
 #ifdef MSLINK_GAUGE_FEED
 #include "gauge_feed.h"
+#endif
+#ifdef MSLINK_WEB
+#include "web_ui.h"
 #endif
 
 #ifndef KLINE_RX_PIN
@@ -87,7 +94,7 @@ enum KErr : uint8_t {
 };
 
 static NimBLECharacteristic *txChr = nullptr;
-static volatile bool connected = false;
+static volatile bool bleConnected = false;
 static volatile uint16_t peerMtu = 23;
 
 // Link configuration (DS2 defaults: 9600 8E1, L9637D echoes TX)
@@ -156,10 +163,18 @@ static uint8_t streamFrame[260];
 static size_t streamFrameLen = 0;
 static uint32_t nextStreamAt = 0;
 
-// ---------------------------------------------------------------- BLE out
+// ---------------------------------------------------------------- out
+
+// True when a phone is attached by BLE or by the web page.
+static bool clientConnected() {
+#ifdef MSLINK_WEB
+  if (web::clients() > 0) return true;
+#endif
+  return bleConnected;
+}
 
 static void sendMsg(uint8_t type, const uint8_t *payload, size_t len) {
-  if (!connected || !txChr) return;
+  if (!clientConnected()) return;
   static uint8_t out[600];
   if (len + 3 > sizeof(out)) return;
   out[0] = type;
@@ -167,6 +182,10 @@ static void sendMsg(uint8_t type, const uint8_t *payload, size_t len) {
   out[2] = len & 0xFF;
   if (len) memcpy(out + 3, payload, len);
   size_t total = len + 3;
+#ifdef MSLINK_WEB
+  web::send(out, total);  // WebSocket keeps message boundaries; no fragmenting
+#endif
+  if (!bleConnected || !txChr) return;
   size_t chunk = peerMtu > 3 ? peerMtu - 3 : 20;
   if (chunk > 244) chunk = 244;
   for (size_t off = 0; off < total; off += chunk) {
@@ -313,7 +332,7 @@ static void pumpInbound() {
 }
 
 static void pumpStream() {
-  if (!streaming || !connected) return;
+  if (!streaming || !clientConnected()) return;
   if ((int32_t)(millis() - nextStreamAt) < 0) return;
   nextStreamAt = millis() + streamIntervalMs;
 
@@ -344,7 +363,10 @@ static void pumpGauge() {
   size_t rl = 0;
   if (!identDone) {
     static const uint8_t IDENT[] = {0x12, 0x04, 0x00, 0x16};
-    identDone = ds2Transact(IDENT, sizeof(IDENT), 300, resp, &rl) == E_NONE;
+    KErr e = ds2Transact(IDENT, sizeof(IDENT), 300, resp, &rl);
+    identDone = e == E_NONE;
+    if (identDone) Serial.printf("dme: part %.7s, %s\n", (const char *)resp + 3, gauge::dmeIsMs42() ? "MS42, gauge feed on" : "not a known MS42, gauge feed off");
+    else Serial.printf("dme: no ident reply (err %d), retry in 5 s\n", e);
     nextAt = millis() + (identDone ? 0 : 5000);  // car off: try again in 5 s
     return;
   }
@@ -358,13 +380,13 @@ static void pumpGauge() {
 
 class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *s, ble_gap_conn_desc *desc) override {
-    connected = true;
+    bleConnected = true;
     peerMtu = s->getPeerMTU(desc->conn_handle);
     // Ask for a short connection interval (7.5-15 ms) for snappy polling.
     s->updateConnParams(desc->conn_handle, 6, 12, 0, 200);
   }
   void onDisconnect(NimBLEServer *) override {
-    connected = false;
+    bleConnected = false;
     streaming = false;
     inLen = 0;
     NimBLEDevice::startAdvertising();
@@ -382,7 +404,23 @@ class RxCB : public NimBLECharacteristicCallbacks {
   }
 };
 
+#ifdef MSLINK_WEB
+static void webBytes(const uint8_t *d, size_t n) {
+  for (size_t i = 0; i < n; i++) xQueueSend(rxQueue, &d[i], 0);
+}
+static void webOpen() {
+  inLen = 0;
+  Serial.println("web: client connected");
+}
+static void webClosed() {
+  Serial.println("web: client gone");
+  if (!bleConnected) streaming = false;
+}
+#endif
+
 void setup() {
+  Serial.begin(115200);
+  Serial.printf("\nMSLink bridge fw %d.%d\n", MSLINK_FW_MAJOR, MSLINK_FW_MINOR);
   pinMode(LED_PIN, OUTPUT);
   analogReadResolution(12);
   rxQueue = xQueueCreate(1024, 1);
@@ -390,6 +428,10 @@ void setup() {
   usbser::begin();
 #endif
   portConfigure();
+#ifdef MSLINK_WEB
+  web::begin(webBytes, webOpen, webClosed);  // before gauge: it sets the Wi-Fi mode
+  Serial.println("web: Wi-Fi \"MSLink\", open http://192.168.4.1");
+#endif
 #ifdef MSLINK_GAUGE_FEED
   gauge::begin();
 #endif
@@ -415,6 +457,15 @@ void setup() {
 void loop() {
 #ifdef MSLINK_USB_HOST
   usbser::poll();
+  static bool wasReady = false;
+  if (portReady() != wasReady) {
+    wasReady = portReady();
+    if (wasReady) Serial.printf("usb: cable %04x:%04x, adapter code %d\n", usbser::vid(), usbser::pid(), portAdapterCode());
+    else Serial.println("usb: no cable");
+  }
+#endif
+#ifdef MSLINK_WEB
+  web::poll();
 #endif
   pumpInbound();
   pumpStream();
@@ -427,7 +478,7 @@ void loop() {
   if (millis() - lastLed > 100) {
     lastLed = millis();
     if (!portReady()) led(40, 0, 0);
-    else if (!connected) led(0, 0, (millis() / 500) % 2 ? 40 : 0);
+    else if (!clientConnected()) led(0, 0, (millis() / 500) % 2 ? 40 : 0);
     else if (!streaming) led(0, 0, 0);
   }
   delay(1);
