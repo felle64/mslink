@@ -21,10 +21,11 @@ github.com/felle64/mslive.
 | `firmware/src/usb_serial.*` | ESP32-S3 USB host driver for FTDI / CH340 / CP210x cables (`MSLINK_USB_HOST`) |
 | `firmware/src/web_ui.*` | Wi-Fi AP "MSLink", web page on :80, WebSocket on :81 (`MSLINK_WEB`) |
 | `firmware/src/gauge_feed.*` | ESP-NOW broadcast for the round gauge (`MSLINK_GAUGE_FEED`); with `MSLINK_LOCAL_DISPLAY` it also drives a display on the same board |
-| `firmware/src/gauge/` | The round gauge display: `display.*` (both screens, demo, BOOT button), `main.cpp` (display-only board, ESP-NOW receiver), `st77916_153_init.h` (1.53" panel init) |
+| `firmware/src/gauge/` | The round gauge display: `display.*` (all three screens, demo, BOOT button), `main.cpp` (display-only board, ESP-NOW receiver), `st77916_153_init.h` (1.53" panel init), `fonts.h` (generated, smooth text) |
 | `firmware/web/index.html` | The browser UI. `tools/embed_web.py` gzips it into `include/web_index.h` on every build; that header is generated, never edit it |
 | `Packages/DS2Kit/` | Swift package: frames, bridge protocol, ECU profiles, logs, dyno. Tested with `swift test` |
 | `App/` | SwiftUI iOS app; `project.yml` generates the Xcode project (XcodeGen) |
+| `firmware/tools/` | `embed_web.py` (build step), `make_font.py` (regenerates `fonts.h`), Montserrat font licence |
 | `docs/hardware.md` | Wiring, parts, BMW notes, gauge-feed packet IDs |
 
 ## Flashing the bridge from the Mac
@@ -47,6 +48,9 @@ brew install platformio      # or: pipx install platformio
 git clone git@github.com:felle64/mslink.git && cd mslink
 ```
 
+If `pio` isn't on the PATH but the VS Code PlatformIO extension is installed,
+use `~/.platformio/penv/bin/pio` (that's how the owner's Mac is set up).
+
 On the clone board, bridge the **IN-OUT** solder pad (a blob of solder across
 the two pads). Without it, the native USB port gives the cable no 5 V.
 
@@ -61,19 +65,25 @@ the two pads). Without it, the native USB port gives the cable no 5 V.
 
 ```bash
 cd firmware
-pio device list                           # find the COM port, e.g. /dev/cu.usbserial-110 or /dev/cu.wchusbserial*
-pio run -e esp32s3-usb -t upload          # add --upload-port /dev/cu.xxx if several boards are plugged in
+pio device list                           # find the COM port (see below)
+pio run -e esp32s3-usb-display -t upload  # current one-board setup; add --upload-port /dev/cu.xxx if several boards are plugged in
 pio device monitor -b 115200              # Ctrl+C to quit
 ```
 
+The owner's board has a WCH **CH343** USB-serial chip (USB `1A86:55D3`), which
+macOS lists as `/dev/cu.usbmodem<serial>`, e.g. `/dev/cu.usbmodem5B7A1691031`.
+Other clones show up as `/dev/cu.usbserial-*` or `/dev/cu.wchusbserial*`.
+
 If the upload can't connect: hold **BOOT**, tap **RST**, release BOOT, and
-retry. Close the serial monitor before uploading; it holds the port.
+retry. Close the serial monitor before uploading; it holds the port. Opening
+the serial port resets the board, so the boot log starts over each time.
 
 What the serial monitor should show:
 
 ```
 MSLink bridge fw 1.4
 web: Wi-Fi "MSLink", open http://192.168.4.1
+display: dial layers ok, 130000 bytes heap left   <- esp32s3-usb-display / gauge only
 usb: cable 0403:6001, adapter code 1        <- FTDI cable found on the OTG port
 dme: no ident reply (err 1), retry in 5 s   <- normal on the bench: no car
 dme: part 7500255, MS42, gauge feed on      <- in the car, ignition on
@@ -111,6 +121,20 @@ RGB LED (GPIO 48):
    - Record, then Save log. The CSV (`t,frame`) replays in the iOS app.
 4. Leave the cable's K/DCAN switch where it was when mslive worked.
 
+### Power in the car
+
+No laptop is needed in the car. The K+DCAN cable does **not** power the ESP:
+it takes 12 V from OBD pin 16 only for its own transceiver, and its USB side
+is powered *by* the ESP. Feed the board 5 V from a USB car charger or power
+bank (1 A or more) on the **COM/UART** port. With the IN-OUT pad bridged,
+that 5 V also reaches the native port and the cable. The phone then uses the
+MSLink Wi-Fi.
+
+In `esp32s3-usb-display` the OBD-voltage ADC moved from GPIO 4 (now a display
+pin) to GPIO 1, and nothing is wired there, so the Bridge tab's "OBD voltage"
+reads wrong on that board. The battery value on the gauge and the Live tab
+comes from the DME, not this ADC.
+
 ## Round gauge display
 
 - Panel: 1.53" 360x360 ST77916 on QSPI (board marked T150XV-C16-04). Pins:
@@ -121,12 +145,15 @@ RGB LED (GPIO 48):
   `Panel153` in `display.cpp` sends `st77916_153_init.h` instead, so the
   library stays stock. Never patch files in `.pio/`.
 - The current board (16 MB flash, **no PSRAM**; esptool shows no embedded
-  PSRAM) runs bridge and display together. The needle area is drawn in an
-  89 KB RAM canvas and flushed in one go, so no PSRAM is needed. A second S3
-  with PSRAM is coming; it will be the display-only board (`gauge`), and this
-  one becomes the bridge.
+  PSRAM) runs bridge and display together. Moving parts are drawn
+  anti-aliased into two RAM buffers (`poolA` 72 KB, `poolB` 14 KB, allocated
+  once and shared by the screens) and sent in one go, so no PSRAM is needed
+  and nothing flickers. About 130 KB of heap is left with Wi-Fi and BLE up.
+  A second S3 with PSRAM is coming; it will be the display-only board
+  (`gauge`), and this one becomes the bridge.
 - Screens: 0 classic needle with the coolant number below, 1 digital (coolant,
-  oil, intake air, battery), 2 rpm (ring + rpm, road speed). Set by the GAUGE message (0x06), or the BOOT
+  oil, intake air, battery), 2 rpm (ring + rpm, road speed). Set by the GAUGE
+  message (0x06) from the web page's Classic / Digital / RPM buttons, or the BOOT
   button (short = next screen, hold 1 s = demo). Demo values are made up and
   the screen says DEMO; without data the gauge shows dashes, never guesses.
 - Needle calibration is the `NEEDLE_CAL` table in `display.cpp` (owner's
@@ -137,7 +164,15 @@ RGB LED (GPIO 48):
   carry it, so the RPM screen shows `--- km/h` (the demo makes one up). Don't
   guess a byte; verify against the speedometer with a logged drive first.
 - Smooth text uses `fonts.h`, made by `tools/make_font.py` from Montserrat
-  (OFL, `tools/Montserrat-OFL.txt`). Rerun it to add characters or sizes.
+  (OFL, `tools/Montserrat-OFL.txt`). Each font holds only the characters it
+  needs; to add characters or sizes, edit `FONTS` in the script and rerun it.
+  The TTFs aren't in the repo: download `Montserrat-SemiBold.ttf` and
+  `Montserrat-Medium.ttf` from
+  github.com/JulietaUla/Montserrat/tree/master/fonts/ttf into a temp folder
+  and pass that folder as the first argument. Needs Pillow.
+- To check a design change without the board, it helps to render a preview
+  PNG on the computer with the same maths (Pillow), and compare it with the
+  owner's reference photos before flashing.
 - Before flashing, check which board is plugged in: both are S3 boards on a
   CH343 port, and a bridge-only build has no display code (black screen).
 
@@ -174,8 +209,35 @@ cd Packages/DS2Kit && swift test                                            # on
 cd App && xcodegen && open MSLink.xcodeproj                                 # iOS app; set your team to run on a phone
 ```
 
-CI (`.github/workflows/ci.yml`) runs DS2Kit tests, builds all four firmware
-envs, the two display envs and compiles the iOS app for the simulator. Keep it green.
+CI (`.github/workflows/ci.yml`) runs DS2Kit tests, builds all four bridge
+envs and the two display envs, and compiles the iOS app for the simulator.
+Keep it green.
+
+On the owner's Mac the `esp32c3` env fails locally with `Error 126` (the
+RISC-V compiler there won't run). That is a local toolchain problem, not the
+code; CI builds it on Linux.
+
+## Working with the owner
+
+- Keep all code changes inside this repo. Don't edit their other project
+  folders (e.g. the Nextcloud `bmw_esp` sketches), even if code started there;
+  bring it into the repo instead.
+- Hardware right now: **one** ESP32-S3 with the display wired on, running
+  `esp32s3-usb-display`. Never flash a bridge-only env onto it (the screen goes
+  black). When the PSRAM board arrives: `gauge` on the new board,
+  `esp32s3-usb` on this one.
+- Commit or push only when asked.
+
+## Next steps
+
+- Road speed: record a drive with the web page (Live → Start, Record, Save
+  log) at a few steady speeds, then look for the byte that tracks the
+  speedometer in the 0x0B 0x03 reply. Only after that, wire it to
+  `Values.speed` / `speedOk` and the gauge feed (and add it to the byte map in
+  all three places).
+- iOS app: `BLEBridge.setGauge(_:demo:)` exists, but there are no buttons
+  for it in the app yet.
+- Second board (PSRAM): flash `gauge` on it and `esp32s3-usb` on the current one.
 
 ## Related projects (not in this repo)
 
