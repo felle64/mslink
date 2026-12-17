@@ -100,8 +100,9 @@ mslive used with the K+DCAN cable. If your transceiver does not echo, turn
   E46 / E39 / E38 built before about 09/2000): the K-line only reaches the
   OBD port when pins 7 and 8 are bridged. That is what the switch on a
   K+DCAN cable does. Fit a switch, and leave it open on later cars.
-* Live data is a poll, with the ignition on or the engine running. Nothing in
-  the firmware writes to the DME on its own; it only sends what the app asks.
+* Live data is a poll, with the ignition on or the engine running. The firmware
+  never writes to the DME. On its own it only sends the two read-only requests
+  for the gauge feed (see below).
 
 * **Which DME is it?** On the first Start, the app sends the ident request
   `12 04 00 16`. The reply starts with the 7-digit part number in ASCII. The
