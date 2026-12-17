@@ -135,6 +135,33 @@ is the single pin in the row by itself, not one of the pair. After that the
 device only works while the OBD flap is closed. Feed the bridge from pin 5,
 not pin 6, so it turns off with the ignition.
 
+## Feeding the round gauge (ESP-NOW)
+
+The bridge also broadcasts live values over ESP-NOW, in the same packet format
+as `bmw_esp/check_rpm.ino`, so the round `tempgague` display picks them up
+with no CAN sniffer needed:
+
+| ID | Value |
+|---|---|
+| `0x316` | rpm × 6.4 in bytes 2–3 (as on CAN) |
+| `0x329` | coolant raw in byte 1 (as on CAN) |
+| `0x80000001` | battery, millivolts |
+| `0x80000002` | oil temp, int16 tenths of °C |
+| `0x80000003` | intake air, int16 tenths of °C |
+
+How it works:
+
+* At power-up the bridge asks for the DME's ident. It feeds the gauge only for
+  a known MS42 part number, because the byte map of other DMEs isn't checked.
+  With the car off it tries again every 5 s.
+* While the phone isn't streaming, the bridge polls `12 05 0B 03 1F` itself,
+  about 5 times a second. This is the only thing it ever sends on its own, and
+  it's read-only.
+* While the phone streams, the bridge reuses the phone's replies.
+* The bridge and the gauge must stay on the same Wi-Fi channel. Both default
+  to channel 1, because neither joins a network.
+* To turn the feed off, remove `-DMSLINK_GAUGE_FEED` from `platformio.ini`.
+
 ## Flashing the firmware
 
 ```bash

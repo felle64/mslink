@@ -26,12 +26,21 @@
 //
 // The bridge never changes request bytes. It only transmits what the app asks
 // for, so anything that writes to the ECU is the app's responsibility.
+//
+// One exception, build flag MSLINK_GAUGE_FEED (on by default): when the phone is
+// not streaming, the bridge itself sends the read-only ident (12 04 00 16) and,
+// for a known MS42, the general-values request (12 05 0B 03 1F) about 5 times a
+// second, and broadcasts the values over ESP-NOW for the round gauge
+// (see gauge_feed.h). While the phone streams, its replies are reused instead.
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 
 #ifdef MSLINK_USB_HOST
 #include "usb_serial.h"
+#endif
+#ifdef MSLINK_GAUGE_FEED
+#include "gauge_feed.h"
 #endif
 
 #ifndef KLINE_RX_PIN
@@ -223,6 +232,10 @@ static KErr ds2Transact(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
   if (readExact(resp + 2, total - 2, 60 + PORT_EXTRA_MS, 30 + PORT_EXTRA_MS) < (size_t)(total - 2)) return E_BODY_TIMEOUT;
   *respLen = total;
   if (xorChecksum(resp, total - 1) != resp[total - 1]) return E_CHECKSUM;
+#ifdef MSLINK_GAUGE_FEED
+  if (reqLen == 4 && req[2] == 0x00) gauge::onIdent(resp, total);  // ident, from the phone or us
+  else gauge::onReply(req, reqLen, resp, total);
+#endif
   return E_NONE;
 }
 
@@ -315,6 +328,32 @@ static void pumpStream() {
   sendMsg(R_STREAM, out, 4 + rl);
 }
 
+// ---------------------------------------------------------------- gauge feed
+
+#ifdef MSLINK_GAUGE_FEED
+// Polls on its own whenever the phone is not streaming (connected or not).
+// Everything runs in loop(), so this never overlaps a phone TRANSACT.
+static void pumpGauge() {
+  static bool identDone = false;  // got any ident reply; MS42 or not
+  static uint32_t nextAt = 0;
+  if (streaming || !portReady()) return;
+  if ((int32_t)(millis() - nextAt) < 0) return;
+  if (identDone && !gauge::dmeIsMs42()) return;  // unknown DME: don't guess its byte map
+
+  uint8_t resp[260];
+  size_t rl = 0;
+  if (!identDone) {
+    static const uint8_t IDENT[] = {0x12, 0x04, 0x00, 0x16};
+    identDone = ds2Transact(IDENT, sizeof(IDENT), 300, resp, &rl) == E_NONE;
+    nextAt = millis() + (identDone ? 0 : 5000);  // car off: try again in 5 s
+    return;
+  }
+  static const uint8_t GENERAL[] = {0x12, 0x05, 0x0B, 0x03, 0x1F};
+  KErr e = ds2Transact(GENERAL, sizeof(GENERAL), 300, resp, &rl);
+  nextAt = millis() + (e == E_NONE ? 200 : 2000);
+}
+#endif
+
 // ---------------------------------------------------------------- BLE setup
 
 class ServerCB : public NimBLEServerCallbacks {
@@ -351,6 +390,9 @@ void setup() {
   usbser::begin();
 #endif
   portConfigure();
+#ifdef MSLINK_GAUGE_FEED
+  gauge::begin();
+#endif
 
   NimBLEDevice::init("MSLink");
   NimBLEDevice::setMTU(247);
@@ -376,6 +418,9 @@ void loop() {
 #endif
   pumpInbound();
   pumpStream();
+#ifdef MSLINK_GAUGE_FEED
+  pumpGauge();
+#endif
   // Blue blink: waiting for a phone. Steady red: USB build with no cable.
   // Green flicker: K-line traffic.
   static uint32_t lastLed = 0;
