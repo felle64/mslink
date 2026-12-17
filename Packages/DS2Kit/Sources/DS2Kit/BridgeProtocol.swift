@@ -1,0 +1,132 @@
+import Foundation
+
+/// Messages exchanged with the MSLink ESP32 bridge (see firmware/src/main.cpp).
+/// Wire format: `[type u8][len u16 BE][payload]`, possibly split across BLE packets.
+public enum BridgeMessage: Equatable, Sendable {
+    // phone -> bridge
+    case ping
+    case config(baud: UInt32, parity: Parity, echo: Bool)
+    case transact(timeoutMs: UInt16, frame: DS2Frame)
+    case stream(intervalMs: UInt16, timeoutMs: UInt16, frame: DS2Frame)
+    case stop
+    // bridge -> phone
+    case pong(firmware: String, vbattMillivolts: UInt16)
+    case configured
+    case response(DS2Frame)
+    case streamed(bridgeMillis: UInt32, frame: DS2Frame)
+    case stopped
+    case error(BridgeError)
+    case unknown(type: UInt8, payload: [UInt8])
+
+    public enum Parity: UInt8, Sendable { case none = 0, even = 1, odd = 2 }
+
+    public func encoded() -> [UInt8] {
+        let (type, payload): (UInt8, [UInt8])
+        switch self {
+        case .ping: (type, payload) = (0x01, [])
+        case let .config(baud, parity, echo):
+            (type, payload) = (0x02, be32(baud) + [parity.rawValue, echo ? 1 : 0])
+        case let .transact(t, f): (type, payload) = (0x03, be16(t) + f.bytes)
+        case let .stream(i, t, f): (type, payload) = (0x04, be16(i) + be16(t) + f.bytes)
+        case .stop: (type, payload) = (0x05, [])
+        case let .pong(fw, mv):
+            let parts = fw.split(separator: ".").compactMap { UInt8($0) }
+            (type, payload) = (0x81, [parts.first ?? 0, parts.dropFirst().first ?? 0] + be16(mv))
+        case .configured: (type, payload) = (0x82, [])
+        case let .response(f): (type, payload) = (0x83, f.bytes)
+        case let .streamed(ms, f): (type, payload) = (0x84, be32(ms) + f.bytes)
+        case .stopped: (type, payload) = (0x85, [])
+        case let .error(e): (type, payload) = (0xEE, [e.code])
+        case let .unknown(t, p): (type, payload) = (t, p)
+        }
+        return [type] + be16(UInt16(payload.count)) + payload
+    }
+
+    static func decode(type: UInt8, payload p: [UInt8]) -> BridgeMessage {
+        switch type {
+        case 0x81 where p.count >= 4:
+            return .pong(firmware: "\(p[0]).\(p[1])", vbattMillivolts: UInt16(p[2]) << 8 | UInt16(p[3]))
+        case 0x82: return .configured
+        case 0x83: return .response(DS2Frame(unchecked: p))
+        case 0x84 where p.count >= 4:
+            let ms = UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
+            return .streamed(bridgeMillis: ms, frame: DS2Frame(unchecked: Array(p[4...])))
+        case 0x85: return .stopped
+        case 0xEE where !p.isEmpty: return .error(BridgeError(code: p[0]))
+        default: return .unknown(type: type, payload: p)
+        }
+    }
+}
+
+public enum BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
+    case echoTimeout, echoMismatch, headerTimeout, badLength, bodyTimeout, checksum, badRequest, busy
+    case other(UInt8)
+
+    init(code: UInt8) {
+        switch code {
+        case 1: self = .echoTimeout
+        case 2: self = .echoMismatch
+        case 3: self = .headerTimeout
+        case 4: self = .badLength
+        case 5: self = .bodyTimeout
+        case 6: self = .checksum
+        case 7: self = .badRequest
+        case 8: self = .busy
+        default: self = .other(code)
+        }
+    }
+
+    var code: UInt8 {
+        switch self {
+        case .echoTimeout: 1
+        case .echoMismatch: 2
+        case .headerTimeout: 3
+        case .badLength: 4
+        case .bodyTimeout: 5
+        case .checksum: 6
+        case .badRequest: 7
+        case .busy: 8
+        case .other(let c): c
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .echoTimeout: "No echo from the K-line transceiver (check wiring and the 12 V supply)"
+        case .echoMismatch: "Echo did not match (another tester on the bus, or wrong baud)"
+        case .headerTimeout: "DME did not answer (ignition on? right ECU address?)"
+        case .badLength: "DME sent an invalid length byte"
+        case .bodyTimeout: "DME response was cut off"
+        case .checksum: "Checksum error on the K-line"
+        case .badRequest: "The bridge rejected the request"
+        case .busy: "The bridge is streaming; stop it first"
+        case .other(let c): "Bridge error \(c)"
+        }
+    }
+}
+
+/// Reassembles bridge messages from BLE notification fragments.
+public struct BridgeReassembler: Sendable {
+    private var buffer: [UInt8] = []
+    public init() {}
+
+    public mutating func feed(_ bytes: [UInt8]) -> [BridgeMessage] {
+        buffer += bytes
+        var out: [BridgeMessage] = []
+        while buffer.count >= 3 {
+            let len = Int(buffer[1]) << 8 | Int(buffer[2])
+            guard len <= 1024 else { buffer.removeAll(); break }  // garbage: resync
+            guard buffer.count >= 3 + len else { break }
+            out.append(.decode(type: buffer[0], payload: Array(buffer[3..<(3 + len)])))
+            buffer.removeFirst(3 + len)
+        }
+        return out
+    }
+
+    public mutating func reset() { buffer.removeAll() }
+}
+
+@inline(__always) func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
+@inline(__always) func be32(_ v: UInt32) -> [UInt8] {
+    [UInt8(v >> 24), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+}

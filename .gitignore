@@ -1,0 +1,12 @@
+.DS_Store
+# Swift / Xcode
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+App/MSLink.xcodeproj/
+App/Generated/
+*.xcuserstate
+# PlatformIO
+firmware/.pio/
+firmware/.vscode/

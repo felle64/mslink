@@ -1,0 +1,79 @@
+# MSLink bridge hardware
+
+iPhones cannot drive a USB K+DCAN cable: iOS has no USB-serial drivers, and
+DriverKit only exists on iPadOS. So the phone talks BLE to an ESP32, and the
+ESP32 talks to the K-line through a transceiver.
+
+```
+ OBD-II (car)                    bridge                               phone
+ ┌───────────┐   12 V    ┌───────────────┐ 5 V  ┌────────────┐  BLE  ┌────────┐
+ │ 16  +12 V ├──────────►│ buck 12→5 V   ├─────►│ ESP32      │◄─────►│ MSLink │
+ │ 4/5  GND  ├───────────┤               │      │            │       │  app   │
+ │ 7  K-line ├─────┐     └───────────────┘      │ GPIO17 TX  │       └────────┘
+ └───────────┘     │     ┌───────────────┐      │ GPIO16 RX  │
+                   └────►│ L9637D        │◄────►│ (via level │
+                         │ K-line xcvr   │      │  shifter)  │
+                         └───────────────┘      │ GPIO34 ADC │◄── 12 V via 100k/22k
+                                                └────────────┘
+```
+
+## Parts
+
+| Part | Notes |
+|---|---|
+| ESP32 DevKit (WROOM-32) or ESP32-C3 SuperMini | Both are firmware targets (`esp32dev`, `esp32c3`) |
+| L9637D K-line transceiver (SOIC-8) | MC33290 or Si9243 also work, with a different pinout |
+| 510 Ω resistor | K-line pull-up to +12 V (the ISO 9141 tester pull-up) |
+| BSS138 2-channel level shifter | The L9637D runs on 5 V, and ESP32 pins are 3.3 V only |
+| MP1584 / mini-360 buck module | 12 V → 5 V; set it to 5.0 V **before** connecting the ESP32 |
+| 100 kΩ + 22 kΩ | OBD voltage sense divider into the ADC pin |
+| 1N5819 / SS34 diode | Reverse-polarity protection on the 12 V input |
+| OBD-II male plug | |
+| Switch or jumper between OBD pins 7 and 8 | Only for cars with the round 20-pin connector under the hood (see below) |
+
+## L9637D wiring
+
+| L9637D pin | Connect to |
+|---|---|
+| 1 RX | level shifter HV1 → LV1 → ESP32 RX (GPIO16; C3: GPIO20) |
+| 2 LO | not connected |
+| 3 VCC | 5 V |
+| 4 TX | level shifter HV2 ← LV2 ← ESP32 TX (GPIO17; C3: GPIO21) |
+| 5 GND | ground |
+| 6 K | OBD pin 7, plus a 510 Ω pull-up to VS |
+| 7 VS | +12 V after the diode |
+| 8 LI | not connected |
+
+The L9637D echoes every byte it sends onto RX. The firmware reads that echo
+back and compares it before it waits for the DME, which is the same trick
+mslive used with the K+DCAN cable. If your transceiver does not echo, turn
+"Transceiver echoes TX" off in Setup.
+
+## BMW specifics
+
+* The DME is at DS2 address `0x12`, at 9600 baud 8E1.
+* **Cars with the round 20-pin diagnostic socket under the hood** (E36, and
+  E46 / E39 / E38 built before about 09/2000): the K-line only reaches the
+  OBD port when pins 7 and 8 are bridged. That is what the switch on a
+  K+DCAN cable does. Fit a switch, and leave it open on later cars.
+* Live data is a poll, with the ignition on or the engine running. Nothing in
+  the firmware writes to the DME on its own; it only sends what the app asks.
+
+## Flashing the firmware
+
+```bash
+pip install platformio
+cd firmware
+pio run -e esp32dev -t upload      # or: -e esp32c3
+pio device monitor
+```
+
+The bridge advertises as **MSLink**. The LED blinks while it waits, and
+flickers on each K-line transaction.
+
+## Status
+
+The firmware compiles for both targets. **It has not been tested on a car
+yet.** Bench-test it with a 12 V supply first: send PING from the app's
+Setup tab and check that the voltage reads right before you plug it into a
+car.
