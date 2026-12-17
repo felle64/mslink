@@ -132,4 +132,24 @@ final class DynoTests: XCTestCase {
         let log = try LogFile(name: "s", csv: String(contentsOf: url, encoding: .utf8))
         XCTAssertNil(Dyno.run(log.series(.ms42, channel: "rpm"), params: DynoParams()))
     }
+
+    // Real MS42 ident reply from the car (bmw_esp/ms42-kline-handoff.md).
+    func testIdentFromRealMS42() throws {
+        let hex = "12 2e a0 37 35 30 30 32 35 35 31 35 30 30 43 30 36 30 31 33 39 38 30 30 30 30 31 31 35 38 35 32 45 33 30 30 00 38 31 32 32 30 32 39 39 a9"
+        let f = try DS2Frame(validating: XCTUnwrap(DS2Frame(hex: hex)).bytes)
+        let id = try XCTUnwrap(DMEIdent(f))
+        XCTAssertEqual(id.partNumber, "7500255")
+        XCTAssertEqual(id.family, .ms42)
+        XCTAssertEqual(id.suggestedProfile?.id, "ms42")
+        XCTAssertTrue(id.text.hasPrefix("75002551500C"))
+        XCTAssertNil(DMEIdent(DS2Frame(unchecked: [0x12, 0x04, 0xA2, 0xB4])))
+    }
+
+    // Engine-running frame from the same notes: 13.7 V on MS42 at byte 23.
+    func testRealFrameBattery() throws {
+        let f = try DS2Frame(validating: XCTUnwrap(DS2Frame(hex:
+            "12 26 a0 04 36 00 00 00 00 a3 68 70 62 4e e4 05 13 fe 3c 91 4e 8f 53 89 80 00 80 00 e9 80 00 00 26 b5 06 07 00 70")).bytes)
+        XCTAssertEqual(try XCTUnwrap(ECUProfile.ms42.decode(f)["vbatt"]), 13.7, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(ECUProfile.ms42.decode(f)["rpm"]), 1078)
+    }
 }

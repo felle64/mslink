@@ -103,6 +103,38 @@ mslive used with the K+DCAN cable. If your transceiver does not echo, turn
 * Live data is a poll, with the ignition on or the engine running. Nothing in
   the firmware writes to the DME on its own; it only sends what the app asks.
 
+* **Which DME is it?** On the first Start, the app sends the ident request
+  `12 04 00 16`. The reply starts with the 7-digit part number in ASCII. The
+  app knows these numbers, taken from the battery-byte table of the
+  [handmade0octopus/ds2](https://github.com/handmade0octopus/ds2) library:
+
+  | Part numbers | DME | Battery byte |
+  |---|---|---|
+  | 1429764, 1430844, 7526753, 7500255 | MS42 | `resp[23] / 10` |
+  | 7511570, 7519308, 7545150, 7551615 | MS43 | `resp[25] / 10` |
+
+  For MS42 or MS43 it switches to the matching profile. A custom profile you
+  picked yourself is never replaced.
+
+### Hidden install behind the dash (E46, X11175)
+
+For a bridge that stays in the car, tap the black 26-pin X11175 connector
+instead of the OBD port:
+
+| Pin | Signal | Wire colour |
+|---|---|---|
+| 1 | Ground | brown/black |
+| 5 | Ignition power | green/blue |
+| 6 | Radio power | violet/yellow |
+| 9 | CAN high | yellow/red |
+| 10 | CAN low | yellow/brown |
+| 25 | Diag-bus (K-line) | white/violet |
+
+Use pin 25 as the K-line. Then remove pin 16 from the OBD socket's flap: that
+is the single pin in the row by itself, not one of the pair. After that the
+device only works while the OBD flap is closed. Feed the bridge from pin 5,
+not pin 6, so it turns off with the ignition.
+
 ## Flashing the firmware
 
 ```bash

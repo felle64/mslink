@@ -26,12 +26,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var history: [String: [Point]] = [:]
     @Published private(set) var recording: LogWriter?
     @Published private(set) var logs: [URL] = []
+    /// What the DME said its part number is, read once per app run on the first Start.
+    @Published private(set) var dme: DMEIdent?
+    @Published private(set) var dmeNote: String?
 
     var isLive: Bool { source != .none }
     var allProfiles: [ECUProfile] { ECUProfile.builtIn + customProfiles }
     var gauges: [Channel] { gaugeIDs.compactMap { profile.channel($0) } }
 
     private var link: DS2Link?
+    private var identTried = false
     private var streamTask: Task<Void, Never>?
     private var frameTimes: [Double] = []
     private var sampleCounter = 0
@@ -46,7 +50,41 @@ final class AppModel: ObservableObject {
 
     func startBridge() {
         guard bridge.isReady else { return }
+        if !identTried {
+            // Nothing is polling yet, so the K-line is free for one ident request.
+            identTried = true
+            Task {
+                if let f = try? await bridge.transact(.request(address: profile.address, data: DS2Service.ident),
+                                                      timeout: 1.0) {
+                    applyIdent(f)
+                }
+                start(link: bridge, source: .bridge)
+            }
+            return
+        }
         start(link: bridge, source: .bridge)
+    }
+
+    /// Setup's "Identify DME" button.
+    func identify() async {
+        do { applyIdent(try await oneShot(DS2Service.ident)) } catch { dmeNote = "Ident failed: \(error)" }
+    }
+
+    private func applyIdent(_ f: DS2Frame) {
+        guard let id = DMEIdent(f) else { dmeNote = "Unexpected ident reply: \(f.hex)"; return }
+        dme = id
+        guard let p = id.suggestedProfile else {
+            dmeNote = "Part number \(id.partNumber) isn't in the built-in table. Pick a profile by hand."
+            return
+        }
+        // Only swap between built-in profiles; a custom one was chosen on purpose.
+        if p.id != profile.id, ECUProfile.builtIn.contains(where: { $0.id == profile.id }) {
+            profile = p
+            gaugeIDs = Array(p.channels.prefix(8).map(\.id))
+            dmeNote = "Detected \(id.family!.rawValue), switched to the \(p.name) profile."
+        } else {
+            dmeNote = nil
+        }
     }
 
     func startDemo() {

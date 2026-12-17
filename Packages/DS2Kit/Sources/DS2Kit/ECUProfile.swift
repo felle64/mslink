@@ -140,7 +140,7 @@ public extension ECUProfile {
     static let rawDS2 = ECUProfile(
         id: "raw",
         name: "Generic DS2 (raw bytes)",
-        engines: "Start here for MS41 / MS43 / MS45 / MSS54",
+        engines: "Start here for MS41 / MS45 / MSS54",
         address: 0x12,
         liveRequest: [0x0B, 0x03],
         baud: 9600,
@@ -152,5 +152,24 @@ public extension ECUProfile {
         notes: "Unverified. Use the raw byte view and logs to find each channel, like mslive did for MS42."
     )
 
-    static let builtIn: [ECUProfile] = [.ms42, .rawDS2]
+    /// MS43 (M54). Only the battery byte is known, from the ds2 library's
+    /// part-number table (it sits two bytes later than on MS42). RPM is a guess.
+    static let ms43 = ECUProfile(
+        id: "ms43",
+        name: "Siemens MS43 (partial)",
+        engines: "M54 · E46 / E39 / E53 / Z3 / Z4, 2000–2006",
+        address: 0x12,
+        liveRequest: [0x0B, 0x03],
+        baud: 9600,
+        channels: [
+            Channel(id: "rpm", name: "Engine speed (guess)", unit: "rpm", index: 3, kind: .u16be,
+                    min: 0, max: 7000),
+            Channel(id: "vbatt", name: "Battery", unit: "V", index: 25, scale: 0.1,
+                    min: 10, max: 15, warn: 12.0, red: 11.4, lowIsBad: true, decimals: 1),
+        ],
+        verified: false,
+        notes: "Battery byte from the ds2 library (handmade0octopus/ds2). Map the rest from logs."
+    )
+
+    static let builtIn: [ECUProfile] = [.ms42, .ms43, .rawDS2]
 }

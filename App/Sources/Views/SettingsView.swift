@@ -23,6 +23,10 @@ struct SettingsView: View {
                         ForEach(model.allProfiles) { Text($0.name).tag($0.id) }
                     }
                     Text(model.profile.engines).font(.caption).foregroundStyle(Theme.dim)
+                    if let d = model.dme {
+                        LabeledContent("Part number", value: d.family.map { "\(d.partNumber) · \($0.rawValue)" } ?? d.partNumber)
+                    }
+                    if let n = model.dmeNote { Text(n).font(.caption).foregroundStyle(Theme.yellow) }
                     Label(model.profile.verified ? "Channels checked on a real car" : "Unverified mapping",
                           systemImage: model.profile.verified ? "checkmark.seal" : "questionmark.diamond")
                         .foregroundStyle(model.profile.verified ? .green : Theme.yellow)
@@ -68,6 +72,7 @@ struct SettingsView: View {
                     Toggle("Transceiver echoes TX", isOn: Binding(get: { bridge.echo }, set: { bridge.echo = $0 }))
                     if bridge.isReady {
                         Button("Refresh status") { Task { await bridge.refreshBattery() } }
+                        Button("Identify DME") { Task { await model.identify() } }
                         Button("Disconnect", role: .destructive) { model.stop(); bridge.disconnect() }
                     }
                 }
