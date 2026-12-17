@@ -4,7 +4,8 @@ MSLink reads live data, ident and fault memory from BMW Siemens DMEs (MS42
 first) over the K-line, using the DS2 protocol at 9600 baud 8E1. A phone can't
 drive the K-line itself, so an **ESP32 bridge** does it. The phone talks to the
 bridge over BLE (the iOS app) or Wi-Fi (a web page the bridge serves). The
-bridge can also feed live values to a separate round gauge over ESP-NOW.
+bridge can also feed live values to a round gauge display, over ESP-NOW or on
+the same board.
 
 The owner's car: E46 with an **MS42, part number 7500255** (confirmed from a
 real ident reply). Their cable is an INPA **K+DCAN cable with an FTDI FT232R
@@ -19,7 +20,8 @@ github.com/felle64/mslive.
 | `firmware/src/main.cpp` | Message protocol, DS2 transaction (echo, length, checksum), BLE, streaming |
 | `firmware/src/usb_serial.*` | ESP32-S3 USB host driver for FTDI / CH340 / CP210x cables (`MSLINK_USB_HOST`) |
 | `firmware/src/web_ui.*` | Wi-Fi AP "MSLink", web page on :80, WebSocket on :81 (`MSLINK_WEB`) |
-| `firmware/src/gauge_feed.*` | ESP-NOW broadcast for the round gauge (`MSLINK_GAUGE_FEED`) |
+| `firmware/src/gauge_feed.*` | ESP-NOW broadcast for the round gauge (`MSLINK_GAUGE_FEED`); with `MSLINK_LOCAL_DISPLAY` it also drives a display on the same board |
+| `firmware/src/gauge/` | The round gauge display: `display.*` (both screens, demo, BOOT button), `main.cpp` (display-only board, ESP-NOW receiver), `st77916_153_init.h` (1.53" panel init) |
 | `firmware/web/index.html` | The browser UI. `tools/embed_web.py` gzips it into `include/web_index.h` on every build; that header is generated, never edit it |
 | `Packages/DS2Kit/` | Swift package: frames, bridge protocol, ECU profiles, logs, dyno. Tested with `swift test` |
 | `App/` | SwiftUI iOS app; `project.yml` generates the Xcode project (XcodeGen) |
@@ -31,7 +33,9 @@ github.com/felle64/mslive.
 
 | Board / hardware | env |
 |---|---|
-| **ESP32-S3 DevKitC-1 clone (N16R8) + the FTDI K+DCAN cable. This is the current setup** | `esp32s3-usb` |
+| **ESP32-S3 with the 1.53" display wired on, + the FTDI K+DCAN cable: bridge and display on one board. This is the current setup** | `esp32s3-usb-display` |
+| ESP32-S3 DevKitC-1 clone + the FTDI K+DCAN cable, bridge only | `esp32s3-usb` |
+| ESP32-S3 with only the display, fed over ESP-NOW by a separate bridge | `gauge` |
 | ESP32-S3 + L9637D transceiver on GPIO 17/18 | `esp32s3` |
 | Classic ESP32 + L9637D | `esp32dev` |
 | ESP32-C3 + L9637D | `esp32c3` |
@@ -68,7 +72,7 @@ retry. Close the serial monitor before uploading; it holds the port.
 What the serial monitor should show:
 
 ```
-MSLink bridge fw 1.3
+MSLink bridge fw 1.4
 web: Wi-Fi "MSLink", open http://192.168.4.1
 usb: cable 0403:6001, adapter code 1        <- FTDI cable found on the OTG port
 dme: no ident reply (err 1), retry in 5 s   <- normal on the bench: no car
@@ -99,13 +103,43 @@ RGB LED (GPIO 48):
    - The monitor must print `usb: cable 0403:6001, adapter code 1`. The LED goes from red to blue.
    - If it stays `usb: no cable`, check the IN-OUT pad and the OTG adapter.
 2. **Phone on Wi-Fi.** Join **MSLink** (password `mslink123`) and open **http://192.168.4.1**.
-   - Bridge tab: firmware 1.3, "USB cable · FTDI".
+   - Bridge tab: firmware 1.4, "USB cable · FTDI".
    - DS2 requests will fail with "no echo" until the cable gets 12 V from the car. The K+DCAN cable's transceiver is powered from OBD pin 16.
 3. **In the car, ignition on.**
    - Faults tab → Identify DME → part number 7500255 · MS42.
    - Live tab → Start. Expect roughly 10 Hz and sensible coolant and battery values.
    - Record, then Save log. The CSV (`t,frame`) replays in the iOS app.
 4. Leave the cable's K/DCAN switch where it was when mslive worked.
+
+## Round gauge display
+
+- Panel: 1.53" 360x360 ST77916 on QSPI (board marked T150XV-C16-04). Pins:
+  CS 9, SCK 12, D0 11, D1 4, D2 5, D3 6, RST 10, BL 40, `ips = true`.
+- `moononournation/GFX Library for Arduino@1.4.9` exactly: newer versions need
+  a newer Arduino core than `espressif32@6.9.0`.
+- The library's ST77916 init is for the 1.8" panel (rainbow stripes here).
+  `Panel153` in `display.cpp` sends `st77916_153_init.h` instead, so the
+  library stays stock. Never patch files in `.pio/`.
+- The current board (16 MB flash, **no PSRAM**; esptool shows no embedded
+  PSRAM) runs bridge and display together. The needle area is drawn in an
+  89 KB RAM canvas and flushed in one go, so no PSRAM is needed. A second S3
+  with PSRAM is coming; it will be the display-only board (`gauge`), and this
+  one becomes the bridge.
+- Screens: 0 classic needle with the coolant number below, 1 digital (coolant,
+  oil, intake air, battery), 2 rpm (ring + rpm, road speed). Set by the GAUGE message (0x06), or the BOOT
+  button (short = next screen, hold 1 s = demo). Demo values are made up and
+  the screen says DEMO; without data the gauge shows dashes, never guesses.
+- Needle calibration is the `NEEDLE_CAL` table in `display.cpp` (owner's
+  marks: 30 end of blue, 60 first line, 95-102 held centre, 107 second line,
+  110 red starts, 120 all red). Coolant shows blue below 60, yellow from 107,
+  red from 115 on the gauge and the web page.
+- Road speed has **no verified source**: MS42 general values aren't known to
+  carry it, so the RPM screen shows `--- km/h` (the demo makes one up). Don't
+  guess a byte; verify against the speedometer with a logged drive first.
+- Smooth text uses `fonts.h`, made by `tools/make_font.py` from Montserrat
+  (OFL, `tools/Montserrat-OFL.txt`). Rerun it to add characters or sizes.
+- Before flashing, check which board is plugged in: both are S3 boards on a
+  CH343 port, and a bridge-only build has no display code (black screen).
 
 ## Rules
 
@@ -135,23 +169,22 @@ RGB LED (GPIO 48):
 ## Build and test commands
 
 ```bash
-cd firmware && pio run -e esp32dev -e esp32c3 -e esp32s3 -e esp32s3-usb   # all targets must build
+cd firmware && pio run -e esp32dev -e esp32c3 -e esp32s3 -e esp32s3-usb -e esp32s3-usb-display -e gauge   # all must build
 cd Packages/DS2Kit && swift test                                            # on Linux: docker run --rm -v "$PWD":/p -w /p swift:5.10 swift test
 cd App && xcodegen && open MSLink.xcodeproj                                 # iOS app; set your team to run on a phone
 ```
 
 CI (`.github/workflows/ci.yml`) runs DS2Kit tests, builds all four firmware
-envs and compiles the iOS app for the simulator. Keep it green.
+envs, the two display envs and compiles the iOS app for the simulator. Keep it green.
 
 ## Related projects (not in this repo)
 
 - `~/Nextcloud/bmw_esp` on the Linux PC. On the Mac, wherever Nextcloud syncs it.
   - `260317-215915-esp32dev/`: `check_rpm.ino`, a CAN listen-only sniffer on
     GPIO 21/22 that sends ESP-NOW. Also the DS2 / E46 wiring notes.
-  - `260403-220625-esp32dev/`: `tempgague.ino`, an ESP32-S3 N16R8 with a 360 px
-    round ST77916 QSPI display. It uses `moononournation/GFX Library for
-    Arduino@1.4.9`; newer versions gave the owner trouble with this display,
-    so keep that pin. It shows coolant, rpm, battery and oil from the ESP-NOW
-    packets in `docs/hardware.md`. That board is the gauge, not the bridge.
+  - `260403-220625-esp32dev/`: `tempgague.ino`, the owner's original gauge
+    sketch. It is now in this repo as `firmware/src/gauge/`; leave the
+    Nextcloud copy alone. Its `.pio/libdeps` holds a hand-patched
+    `Arduino_ST77916.h` with the 1.53" init; the repo doesn't need that patch.
 - github.com/felle64/mslive: the Python/pygame dash where the DS2 details were
   first worked out.

@@ -10,7 +10,7 @@ difference: iOS cannot use a USB K+DCAN cable, so MSLink comes with a small
 ```
 DME ──K-line (DS2, 9600 8E1)── ESP32 bridge ──BLE── iPhone app
                                      ├──Wi-Fi── any browser (http://192.168.4.1)
-                                     └──ESP-NOW── round gauge (bmw_esp/tempgague)
+                                     └──ESP-NOW── round gauge (firmware/src/gauge)
 ```
 
 **Quick test without the app:** join the Wi-Fi network **MSLink** (password

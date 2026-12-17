@@ -9,16 +9,29 @@ public enum BridgeMessage: Equatable, Sendable {
     case transact(timeoutMs: UInt16, frame: DS2Frame)
     case stream(intervalMs: UInt16, timeoutMs: UInt16, frame: DS2Frame)
     case stop
+    /// Round gauge screen / demo, passed on over ESP-NOW (firmware 1.4+).
+    case gauge(screen: GaugeScreen, demo: Bool)
     // bridge -> phone
     case pong(firmware: String, vbattMillivolts: UInt16, adapter: Adapter = .transceiver)
     case configured
     case response(DS2Frame)
     case streamed(bridgeMillis: UInt32, frame: DS2Frame)
     case stopped
+    case gaugeSet(screen: GaugeScreen, demo: Bool)
     case error(BridgeError)
     case unknown(type: UInt8, payload: [UInt8])
 
     public enum Parity: UInt8, Sendable { case none = 0, even = 1, odd = 2 }
+
+    /// Screens of the round ESP-NOW gauge.
+    public enum GaugeScreen: UInt8, Sendable, CaseIterable {
+        /// BMW-style coolant needle with the temperature below.
+        case classic = 0
+        /// Coolant, oil, intake air and battery as numbers.
+        case digital = 1
+        /// Engine speed on a ring, rpm and road speed as numbers.
+        case rpm = 2
+    }
 
     /// What the bridge drives the K-line with.
     public enum Adapter: Equatable, Sendable, CustomStringConvertible {
@@ -67,6 +80,7 @@ public enum BridgeMessage: Equatable, Sendable {
         case let .transact(t, f): (type, payload) = (0x03, be16(t) + f.bytes)
         case let .stream(i, t, f): (type, payload) = (0x04, be16(i) + be16(t) + f.bytes)
         case .stop: (type, payload) = (0x05, [])
+        case let .gauge(s, d): (type, payload) = (0x06, [s.rawValue, d ? 1 : 0])
         case let .pong(fw, mv, adapter):
             let parts = fw.split(separator: ".").compactMap { UInt8($0) }
             (type, payload) = (0x81, [parts.first ?? 0, parts.dropFirst().first ?? 0] + be16(mv) + [adapter.code])
@@ -74,6 +88,7 @@ public enum BridgeMessage: Equatable, Sendable {
         case let .response(f): (type, payload) = (0x83, f.bytes)
         case let .streamed(ms, f): (type, payload) = (0x84, be32(ms) + f.bytes)
         case .stopped: (type, payload) = (0x85, [])
+        case let .gaugeSet(s, d): (type, payload) = (0x86, [s.rawValue, d ? 1 : 0])
         case let .error(e): (type, payload) = (0xEE, [e.code])
         case let .unknown(t, p): (type, payload) = (t, p)
         }
@@ -92,6 +107,8 @@ public enum BridgeMessage: Equatable, Sendable {
             let ms = UInt32(p[0]) << 24 | UInt32(p[1]) << 16 | UInt32(p[2]) << 8 | UInt32(p[3])
             return .streamed(bridgeMillis: ms, frame: DS2Frame(unchecked: Array(p[4...])))
         case 0x85: return .stopped
+        case 0x86 where p.count >= 2:
+            return .gaugeSet(screen: GaugeScreen(rawValue: p[0]) ?? .classic, demo: p[1] & 1 != 0)
         case 0xEE where !p.isEmpty: return .error(BridgeError(code: p[0]))
         default: return .unknown(type: type, payload: p)
         }

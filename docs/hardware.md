@@ -156,7 +156,7 @@ anyway.
 ## Feeding the round gauge (ESP-NOW)
 
 The bridge also broadcasts live values over ESP-NOW, in the same packet format
-as `bmw_esp/check_rpm.ino`, so the round `tempgague` display picks them up
+as `bmw_esp/check_rpm.ino`, so the round gauge (`firmware/src/gauge/`, env `gauge`) picks them up
 with no CAN sniffer needed:
 
 | ID | Value |
@@ -166,6 +166,7 @@ with no CAN sniffer needed:
 | `0x80000001` | battery, millivolts |
 | `0x80000002` | oil temp, int16 tenths of °C |
 | `0x80000003` | intake air, int16 tenths of °C |
+| `0x80000010` | gauge control: `[screen][flags][seq]`. Screen 0 classic needle, 1 digital, 2 rpm; flags bit 0 = demo |
 
 How it works:
 
@@ -179,6 +180,15 @@ How it works:
 * The bridge and the gauge must stay on the same Wi-Fi channel. Both default
   to channel 1, because neither joins a network.
 * To turn the feed off, remove `-DMSLINK_GAUGE_FEED` from `platformio.ini`.
+* **Gauge screens** (firmware 1.4): the web page's Live tab has *Classic* and
+  *Digital* and *RPM* buttons. They send the bridge a GAUGE message (`0x06 [screen][flags]`),
+  and the bridge repeats it to the gauge every 500 ms as `0x80000010`. The gauge
+  acts only when `seq` changes, so its BOOT button still works: a short press
+  switches the screen, and holding it for 1 s turns the demo on or off. The gauge
+  remembers the screen across power cycles.
+* **Demo**: the web page's Demo button also starts the gauge's own demo, a
+  made-up warm-up loop marked DEMO on screen. It stops when the page closes or
+  the bridge's heartbeat stops for 5 s.
 
 ## Flashing the firmware
 

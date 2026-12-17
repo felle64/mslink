@@ -55,6 +55,13 @@ final class BridgeTests: XCTestCase {
                        [.pong(firmware: "1.1", vbattMillivolts: 12600, adapter: .noCable)])
         XCTAssertEqual(r.feed([0xEE, 0x00, 0x01, 0x09]), [.error(.noAdapter)])
     }
+
+    func testGauge() {
+        XCTAssertEqual(BridgeMessage.gauge(screen: .digital, demo: true).encoded(), [0x06, 0x00, 0x02, 1, 1])
+        XCTAssertEqual(BridgeMessage.gauge(screen: .classic, demo: false).encoded(), [0x06, 0x00, 0x02, 0, 0])
+        var r = BridgeReassembler()
+        XCTAssertEqual(r.feed([0x86, 0x00, 0x02, 1, 0]), [.gaugeSet(screen: .digital, demo: false)])
+    }
 }
 
 final class MS42Tests: XCTestCase {

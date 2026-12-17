@@ -5,9 +5,13 @@
 #include <esp_now.h>
 #include <string.h>
 
+#ifdef MSLINK_LOCAL_DISPLAY
+#include "gauge/display.h"
+#endif
+
 namespace gauge {
 
-// Must match CanFrame / CanPacket in check_rpm.ino and tempgague.ino.
+// Must match CanFrame / CanPacket in check_rpm.ino and gauge/main.cpp.
 struct __attribute__((packed)) CanFrame {
   uint32_t ts_ms;
   uint32_t id;
@@ -26,7 +30,16 @@ static bool ms42 = false;
 // MS42 part numbers, from the handmade0octopus/ds2 table (same list as DS2Kit's DMEIdent).
 static const char *MS42_PARTS[] = {"1429764", "1430844", "7526753", "7500255"};
 
+#ifdef MSLINK_LOCAL_DISPLAY
+// Bridge and display on one board: the same values go straight to the screen.
+static display::Values local;
+static uint32_t localMs = 0;  // 0 = never
+#endif
+
 void begin() {
+#ifdef MSLINK_LOCAL_DISPLAY
+  display::begin();
+#endif
   if (WiFi.getMode() == WIFI_OFF) {  // web_ui may already have set AP_STA
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
@@ -65,6 +78,54 @@ static void putTenths(CanPacket &p, uint32_t id, float c) {
   put(p, id, 2, d);
 }
 
+// Gauge control. Only sent after the phone or web page set it, so the gauge's
+// own BOOT-button choice stands until then. Callers may be on other tasks
+// (BLE disconnect), so they only mark it due and poll() sends it from loop().
+static uint8_t ctrl[3];  // screen, flags, seq
+static bool ctrlSet = false;
+static volatile bool ctrlDue = false;
+static uint32_t ctrlSentAt = 0;
+
+void setControl(uint8_t screen, uint8_t flags) {
+  if (!ctrlSet) ctrl[2] = (uint8_t)esp_random();  // a reboot must not repeat the gauge's last seq
+  ctrl[0] = screen;
+  ctrl[1] = flags;
+  ctrl[2]++;
+  ctrlSet = true;
+  ctrlDue = true;
+}
+
+void endDemo() {
+  if (ctrlSet && (ctrl[1] & 1)) setControl(ctrl[0], ctrl[1] & ~1);
+}
+
+void poll() {
+#ifdef MSLINK_LOCAL_DISPLAY
+  static uint8_t appliedSeq = 0;
+  if (ctrlSet && ctrl[2] != appliedSeq) {
+    appliedSeq = ctrl[2];
+    display::setScreen(ctrl[0]);
+    display::setDemo(ctrl[1] & 1);
+  }
+  static uint32_t lastDraw = 0;
+  if (millis() - lastDraw >= 15) {
+    lastDraw = millis();
+    display::Values v = local;
+    bool ok = localMs != 0 && millis() - localMs < 2000;
+    v.coolantOk = v.oilOk = v.iatOk = v.vbatOk = v.rpmOk = ok;
+    display::update(v);
+  }
+#endif
+  if (!ready || !ctrlSet) return;
+  if (!ctrlDue && millis() - ctrlSentAt < 500) return;
+  ctrlDue = false;
+  ctrlSentAt = millis();
+  CanPacket p;
+  p.count = 0;
+  put(p, 0x80000010, 3, ctrl);
+  esp_now_send(BROADCAST, (const uint8_t *)&p, 1 + p.count * sizeof(CanFrame));
+}
+
 void onReply(const uint8_t *req, size_t reqLen, const uint8_t *r, size_t n) {
   if (!ready || !ms42) return;
   // Request 12 05 0B 03 1F, reply 12 26 A0 ... (38 bytes).
@@ -90,6 +151,15 @@ void onReply(const uint8_t *req, size_t reqLen, const uint8_t *r, size_t n) {
 
   putTenths(p, 0x80000002, r[12] * 0.79607843f - 48.0f);  // oil
   putTenths(p, 0x80000003, r[22] * 0.75f - 48.0f);        // intake air
+
+#ifdef MSLINK_LOCAL_DISPLAY
+  local.coolant = r[11] * 0.75f - 48.0f;
+  local.oil = r[12] * 0.79607843f - 48.0f;
+  local.iat = r[22] * 0.75f - 48.0f;
+  local.vbat = r[23] / 10.0f;
+  local.rpm = rpm;
+  localMs = millis();
+#endif
 
   esp_now_send(BROADCAST, (const uint8_t *)&p, 1 + p.count * sizeof(CanFrame));
 }

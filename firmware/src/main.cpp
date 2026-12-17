@@ -19,6 +19,9 @@
 //   0x04 STREAM   [interval_ms u16][timeout_ms u16][ds2 frame]
 //                 -> repeated 0x84 [t_ms u32][ds2 frame] | 0xEE err (keeps going)
 //   0x05 STOP                                   -> 0x85
+//   0x06 GAUGE    [screen u8][flags u8]          -> 0x86 [screen][flags] | 0xEE 7 (no gauge feed)
+//                 round gauge over ESP-NOW. screen: 0 classic needle, 1 digital, 2 rpm;
+//                 flags bit0: demo values. A demo ends when the client disconnects. (fw 1.4)
 // Error: 0xEE [code u8] where code is one of KErr below.
 //
 // Transports: BLE (iOS app), and with MSLINK_WEB a Wi-Fi access point "MSLink"
@@ -75,8 +78,8 @@ static const char *RX_UUID      = "6b1e0002-6d73-4c6e-8b4b-4d534c494e4b"; // pho
 static const char *TX_UUID      = "6b1e0003-6d73-4c6e-8b4b-4d534c494e4b"; // bridge notifies
 
 enum MsgType : uint8_t {
-  M_PING = 0x01, M_CONFIG = 0x02, M_TRANSACT = 0x03, M_STREAM = 0x04, M_STOP = 0x05,
-  R_PING = 0x81, R_CONFIG = 0x82, R_TRANSACT = 0x83, R_STREAM = 0x84, R_STOP = 0x85,
+  M_PING = 0x01, M_CONFIG = 0x02, M_TRANSACT = 0x03, M_STREAM = 0x04, M_STOP = 0x05, M_GAUGE = 0x06,
+  R_PING = 0x81, R_CONFIG = 0x82, R_TRANSACT = 0x83, R_STREAM = 0x84, R_STOP = 0x85, R_GAUGE = 0x86,
   R_ERROR = 0xEE,
 };
 
@@ -310,6 +313,15 @@ static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
       streaming = false;
       sendMsg(R_STOP, nullptr, 0);
       break;
+    case M_GAUGE:
+#ifdef MSLINK_GAUGE_FEED
+      if (len < 2) { sendError(E_BAD_REQUEST); break; }
+      gauge::setControl(p[0], p[1]);
+      sendMsg(R_GAUGE, p, 2);
+#else
+      sendError(E_BAD_REQUEST);
+#endif
+      break;
     default:
       sendError(E_BAD_REQUEST);
   }
@@ -389,6 +401,9 @@ class ServerCB : public NimBLEServerCallbacks {
     bleConnected = false;
     streaming = false;
     inLen = 0;
+#ifdef MSLINK_GAUGE_FEED
+    gauge::endDemo();
+#endif
     NimBLEDevice::startAdvertising();
   }
   void onMTUChange(uint16_t mtu, ble_gap_conn_desc *) override { peerMtu = mtu; }
@@ -415,6 +430,9 @@ static void webOpen() {
 static void webClosed() {
   Serial.println("web: client gone");
   if (!bleConnected) streaming = false;
+#ifdef MSLINK_GAUGE_FEED
+  gauge::endDemo();
+#endif
 }
 #endif
 
@@ -471,6 +489,7 @@ void loop() {
   pumpStream();
 #ifdef MSLINK_GAUGE_FEED
   pumpGauge();
+  gauge::poll();
 #endif
   // Blue blink: waiting for a phone. Steady red: USB build with no cable.
   // Green flicker: K-line traffic.

@@ -120,6 +120,16 @@ final class BLEBridge: NSObject, ObservableObject, DS2Link {
         }
     }
 
+    /// Picks the round gauge's screen and demo; the bridge passes it on over ESP-NOW.
+    /// Needs bridge firmware 1.4 or later (older ones answer "bad request").
+    func setGauge(_ screen: BridgeMessage.GaugeScreen, demo: Bool = false) async throws {
+        switch try await request(.gauge(screen: screen, demo: demo), timeout: 1.5) {
+        case .gaugeSet: return
+        case .error(let e): throw e
+        default: throw LinkError.unsupported("Unexpected reply from bridge")
+        }
+    }
+
     // MARK: DS2Link
 
     func transact(_ request: DS2Frame, timeout: TimeInterval) async throws -> DS2Frame {
