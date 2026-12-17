@@ -49,6 +49,11 @@ final class BridgeTests: XCTestCase {
     func testPong() {
         var r = BridgeReassembler()
         XCTAssertEqual(r.feed([0x81, 0x00, 0x04, 1, 0, 0x31, 0x38]), [.pong(firmware: "1.0", vbattMillivolts: 12600)])
+        XCTAssertEqual(r.feed([0x81, 0x00, 0x05, 1, 1, 0x31, 0x38, 0x01]),
+                       [.pong(firmware: "1.1", vbattMillivolts: 12600, adapter: .ftdi)])
+        XCTAssertEqual(r.feed([0x81, 0x00, 0x05, 1, 1, 0x31, 0x38, 0xFE]),
+                       [.pong(firmware: "1.1", vbattMillivolts: 12600, adapter: .noCable)])
+        XCTAssertEqual(r.feed([0xEE, 0x00, 0x01, 0x09]), [.error(.noAdapter)])
     }
 }
 

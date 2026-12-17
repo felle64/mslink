@@ -23,7 +23,7 @@ jobs:
           path: ~/.platformio
           key: pio-${{ hashFiles('firmware/platformio.ini') }}
       - run: pip install platformio
-      - run: pio run -d firmware -e esp32dev -e esp32c3
+      - run: pio run -d firmware -e esp32dev -e esp32c3 -e esp32s3 -e esp32s3-usb
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

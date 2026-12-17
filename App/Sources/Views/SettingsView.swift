@@ -61,9 +61,13 @@ struct SettingsView: View {
                     LabeledContent("Status", value: bridge.state.label)
                     if let fw = bridge.firmware { LabeledContent("Firmware", value: fw) }
                     if let v = bridge.bridgeVolts { LabeledContent("OBD voltage", value: String(format: "%.2f V", v)) }
+                    if let a = bridge.adapter {
+                        LabeledContent("K-line via", value: a.description)
+                            .foregroundStyle(a == .noCable ? Theme.yellow : Theme.text)
+                    }
                     Toggle("Transceiver echoes TX", isOn: Binding(get: { bridge.echo }, set: { bridge.echo = $0 }))
                     if bridge.isReady {
-                        Button("Refresh voltage") { Task { await bridge.refreshBattery() } }
+                        Button("Refresh status") { Task { await bridge.refreshBattery() } }
                         Button("Disconnect", role: .destructive) { model.stop(); bridge.disconnect() }
                     }
                 }

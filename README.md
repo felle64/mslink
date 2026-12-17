@@ -15,7 +15,7 @@ DME ──K-line (DS2, 9600 8E1)── ESP32 bridge ──BLE── iPhone app
 
 | Path | What |
 |---|---|
-| `firmware/` | ESP32 bridge (PlatformIO, NimBLE). It handles K-line echo, DS2 framing by length byte, checksum and polling. Targets ESP32 and ESP32-C3. |
+| `firmware/` | ESP32 bridge (PlatformIO, NimBLE). It handles K-line echo, DS2 framing by length byte, checksum and polling. Drives either an L9637D transceiver (ESP32, C3, S3) or **your existing K+DCAN USB cable** on an ESP32-S3 (USB host: FTDI, CH340, CP210x). |
 | `Packages/DS2Kit/` | Swift package: DS2 frames, bridge protocol, ECU profiles, CSV logs, replay, fault memory and the dyno maths. No iOS dependencies, so it is tested on Linux. |
 | `App/` | SwiftUI iOS app (iOS 17+). The Xcode project is generated from `project.yml` with XcodeGen. |
 | `docs/hardware.md` | Bridge parts, wiring and BMW notes |
@@ -79,7 +79,7 @@ every push, so the code is compile-checked without a Mac.
 | Part | State |
 |---|---|
 | DS2Kit | 13 tests pass on Linux |
-| Firmware | Builds for ESP32 and ESP32-C3. Not yet tested on a car |
+| Firmware | Builds for ESP32, ESP32-C3, ESP32-S3 and ESP32-S3 + USB cable. Not yet tested on a car |
 | iOS app | Written; compile-checked by CI on macOS. Not yet run on a phone |
 | MS42 channels | Checked against real logs and INPA (load and throttle still raw) |
 | MS41 / MS43 / MS45 / MSS54 | Raw-byte profile only. Map them from logs |

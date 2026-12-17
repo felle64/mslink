@@ -37,6 +37,7 @@ final class BLEBridge: NSObject, ObservableObject, DS2Link {
     @Published private(set) var found: [Found] = []
     @Published private(set) var firmware: String?
     @Published private(set) var bridgeVolts: Double?
+    @Published private(set) var adapter: BridgeMessage.Adapter?
 
     var displayName: String { firmware.map { "MSLink bridge · fw \($0)" } ?? "MSLink bridge" }
     var isReady: Bool { if case .ready = state { true } else { false } }
@@ -89,9 +90,10 @@ final class BLEBridge: NSObject, ObservableObject, DS2Link {
             central.connect(f.peripheral)
         }
         _ = try await request(.config(baud: baud, parity: .even, echo: echo), timeout: 2)
-        if case let .pong(fw, mv) = try await request(.ping, timeout: 2) {
+        if case let .pong(fw, mv, a) = try await request(.ping, timeout: 2) {
             firmware = fw
             bridgeVolts = Double(mv) / 1000
+            adapter = a
         }
         state = .ready(f.name)
     }
@@ -112,7 +114,10 @@ final class BLEBridge: NSObject, ObservableObject, DS2Link {
 
     func refreshBattery() async {
         guard isReady, streamContinuation == nil else { return }
-        if case let .pong(_, mv) = try? await request(.ping, timeout: 1) { bridgeVolts = Double(mv) / 1000 }
+        if case let .pong(_, mv, a) = try? await request(.ping, timeout: 1) {
+            bridgeVolts = Double(mv) / 1000
+            adapter = a
+        }
     }
 
     // MARK: DS2Link
@@ -199,6 +204,7 @@ final class BLEBridge: NSObject, ObservableObject, DS2Link {
         reassembler.reset()
         firmware = nil
         bridgeVolts = nil
+        adapter = nil
     }
 
     // MARK: CoreBluetooth events (forwarded by CBProxy on the main queue)

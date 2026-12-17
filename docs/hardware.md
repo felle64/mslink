@@ -2,7 +2,8 @@
 
 iPhones cannot drive a USB K+DCAN cable: iOS has no USB-serial drivers, and
 DriverKit only exists on iPadOS. So the phone talks BLE to an ESP32, and the
-ESP32 talks to the K-line through a transceiver.
+ESP32 talks to the K-line, either through your existing K+DCAN cable
+(ESP32-S3 as USB host) or through a K-line transceiver chip.
 
 ```
  OBD-II (car)                    bridge                               phone
@@ -17,11 +18,54 @@ ESP32 talks to the K-line through a transceiver.
                                                 └────────────┘
 ```
 
-## Parts
+## Option A: ESP32-S3 + your existing K+DCAN USB cable (no soldering)
+
+The quickest way onto a real car, using the same cable mslive used:
+
+```
+OBD ── K+DCAN cable ──USB-A── OTG adapter ──USB-C── ESP32-S3 (native USB port)
+                                                     │ 5Vin ◄── 12→5 V buck ◄── OBD pin 16
+                                                     └─ BLE ──► iPhone
+```
+
+* **Board:** any ESP32-S3 DevKitC-1 style board with two USB-C ports
+  (e.g. ESP32-S3-WROOM-1 N16R8). The S3 can be a USB host; the classic
+  ESP32 and the C3 cannot.
+* **Cables supported:** FTDI (FT232), CH340/CH341 and CP210x, which covers
+  nearly every K+DCAN cable. Check yours with `lsusb` on Linux: vendor
+  `0403` = FTDI, `1a86` = CH340, `10c4` = CP210x.
+* **Clone boards: bridge the `IN-OUT` pad.** Otherwise the native USB port
+  does not output 5 V and the cable stays dead.
+* **Which port is which:** one USB-C port goes to a USB-serial chip
+  (flashing and monitor); the other is the S3's native USB, which is where
+  the cable goes. Check the board's labels.
+* **Power in the car:** 12→5 V buck from OBD pin 16 into `5Vin` and GND.
+  It powers the board and the cable's USB side.
+* **Pins to leave alone on N16R8 boards:** GPIO 19/20 (USB), 35–37 (PSRAM).
+  The RGB LED is GPIO 48 (38 on some boards: change `LED_PIN`).
+* Optional OBD voltage sense: 100k/22k divider into GPIO 4.
+* On cars with the round 20-pin under-hood socket, use the switch on the
+  cable (it bridges pins 7 and 8), same as with INPA.
+
+The firmware sets the cable to 9600 8E1 with DTR and RTS on, like pyserial
+did, and lowers the FTDI latency timer to 2 ms. LED: blue blink = waiting for
+the phone, steady red = no cable found, green flicker = K-line traffic. The
+app's Setup tab shows which cable the bridge found.
+
+Very old CH340 chips (version below 0x30) cannot switch to even parity, and
+DS2 then fails with echo or checksum errors. FTDI cables are the safest bet.
+
+```bash
+pio run -e esp32s3-usb -t upload   # through the UART USB-C port
+```
+
+## Option B: L9637D transceiver (small permanent dongle)
+
+### Parts
 
 | Part | Notes |
 |---|---|
-| ESP32 DevKit (WROOM-32) or ESP32-C3 SuperMini | Both are firmware targets (`esp32dev`, `esp32c3`) |
+| ESP32 DevKit (WROOM-32), ESP32-C3 SuperMini or ESP32-S3 | Firmware targets `esp32dev`, `esp32c3`, `esp32s3` (S3 pins: RX 18, TX 17) |
 | L9637D K-line transceiver (SOIC-8) | MC33290 or Si9243 also work, with a different pinout |
 | 510 Ω resistor | K-line pull-up to +12 V (the ISO 9141 tester pull-up) |
 | BSS138 2-channel level shifter | The L9637D runs on 5 V, and ESP32 pins are 3.3 V only |
@@ -31,7 +75,7 @@ ESP32 talks to the K-line through a transceiver.
 | OBD-II male plug | |
 | Switch or jumper between OBD pins 7 and 8 | Only for cars with the round 20-pin connector under the hood (see below) |
 
-## L9637D wiring
+### L9637D wiring
 
 | L9637D pin | Connect to |
 |---|---|
@@ -64,7 +108,7 @@ mslive used with the K+DCAN cable. If your transceiver does not echo, turn
 ```bash
 pip install platformio
 cd firmware
-pio run -e esp32dev -t upload      # or: -e esp32c3
+pio run -e esp32dev -t upload      # or: -e esp32c3, -e esp32s3, -e esp32s3-usb
 pio device monitor
 ```
 
@@ -73,7 +117,7 @@ flickers on each K-line transaction.
 
 ## Status
 
-The firmware compiles for both targets. **It has not been tested on a car
+The firmware compiles for all four targets. **It has not been tested on a car
 yet.** Bench-test it with a 12 V supply first: send PING from the app's
 Setup tab and check that the voltage reads right before you plug it into a
 car.

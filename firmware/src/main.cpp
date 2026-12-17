@@ -11,7 +11,8 @@
 // Messages may be split across several BLE packets; both sides reassemble.
 //
 // Phone -> bridge
-//   0x01 PING                                   -> 0x81 [fwMaj][fwMin][vbatt_mV u16]
+//   0x01 PING                                   -> 0x81 [fwMaj][fwMin][vbatt_mV u16][adapter]
+//                 adapter: 0 UART+transceiver, 1 FTDI, 2 CH340, 3 CP210x, 0xFE no USB cable
 //   0x02 CONFIG   [baud u32][parity u8][echo u8] -> 0x82
 //                 parity: 0=none 1=even 2=odd; echo: 1 = transceiver echoes TX
 //   0x03 TRANSACT [timeout_ms u16][ds2 frame]    -> 0x83 [ds2 frame] | 0xEE err
@@ -20,11 +21,18 @@
 //   0x05 STOP                                   -> 0x85
 // Error: 0xEE [code u8] where code is one of KErr below.
 //
+// Hardware: a K-line transceiver on a UART (any ESP32), or a K+DCAN USB cable
+// on the native USB port of an ESP32-S2/S3 (build flag MSLINK_USB_HOST).
+//
 // The bridge never changes request bytes. It only transmits what the app asks
 // for, so anything that writes to the ECU is the app's responsibility.
 
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+
+#ifdef MSLINK_USB_HOST
+#include "usb_serial.h"
+#endif
 
 #ifndef KLINE_RX_PIN
 #define KLINE_RX_PIN 16
@@ -66,9 +74,9 @@ enum KErr : uint8_t {
   E_CHECKSUM = 6,
   E_BAD_REQUEST = 7,
   E_BUSY = 8,
+  E_NO_ADAPTER = 9,  // USB build: no supported cable plugged in
 };
 
-static HardwareSerial KLine(1);
 static NimBLECharacteristic *txChr = nullptr;
 static volatile bool connected = false;
 static volatile uint16_t peerMtu = 23;
@@ -77,6 +85,54 @@ static volatile uint16_t peerMtu = 23;
 static uint32_t cfgBaud = 9600;
 static uint8_t cfgParity = 1;
 static bool cfgEcho = true;
+
+// ---------------------------------------------------------------- K-line port
+// Either a UART wired to a K-line transceiver (L9637D), or, on ESP32-S2/S3
+// with MSLINK_USB_HOST, an off-the-shelf K+DCAN USB cable on the OTG port.
+
+#ifdef MSLINK_USB_HOST
+static void portConfigure() { usbser::configure(cfgBaud, cfgParity); }
+static bool portReady() { return usbser::connected(); }
+static int portAvailable() { return usbser::available(); }
+static int portRead() { return usbser::read(); }
+static void portDrain() { usbser::clearRx(); }
+static void portWrite(const uint8_t *d, size_t n) { usbser::write(d, n); }
+static uint8_t portAdapterCode() {
+  return usbser::connected() ? (uint8_t)usbser::adapter() : 0xFE;  // 0xFE: USB build, no cable
+}
+// The cable's chip adds a little latency on top of the wire time.
+static const uint32_t PORT_EXTRA_MS = 20;
+#else
+static HardwareSerial KLine(1);
+static void portConfigure() {
+  uint32_t mode = SERIAL_8E1;
+  if (cfgParity == 0) mode = SERIAL_8N1;
+  else if (cfgParity == 2) mode = SERIAL_8O1;
+  KLine.end();
+  KLine.begin(cfgBaud, mode, KLINE_RX_PIN, KLINE_TX_PIN);
+  KLine.setTimeout(5);
+}
+static bool portReady() { return true; }
+static int portAvailable() { return KLine.available(); }
+static int portRead() { return KLine.read(); }
+static void portDrain() { while (KLine.available()) KLine.read(); }
+static void portWrite(const uint8_t *d, size_t n) {
+  KLine.write(d, n);
+  KLine.flush();  // blocks until the last bit has left the UART
+}
+static uint8_t portAdapterCode() { return 0; }  // 0: UART + transceiver
+static const uint32_t PORT_EXTRA_MS = 0;
+#endif
+
+// ---------------------------------------------------------------- status LED
+
+static void led(uint8_t r, uint8_t g, uint8_t b) {
+#ifdef LED_IS_RGB
+  neopixelWrite(LED_PIN, r, g, b);
+#else
+  digitalWrite(LED_PIN, (r | g | b) ? HIGH : LOW);
+#endif
+}
 
 // Inbound reassembly. BLE callbacks push bytes; loop() parses.
 static QueueHandle_t rxQueue;
@@ -119,15 +175,6 @@ static void sendError(KErr e) {
 
 // ---------------------------------------------------------------- K-line
 
-static void applyKLineConfig() {
-  uint32_t mode = SERIAL_8E1;
-  if (cfgParity == 0) mode = SERIAL_8N1;
-  else if (cfgParity == 2) mode = SERIAL_8O1;
-  KLine.end();
-  KLine.begin(cfgBaud, mode, KLINE_RX_PIN, KLINE_TX_PIN);
-  KLine.setTimeout(5);
-}
-
 static uint8_t xorChecksum(const uint8_t *d, size_t n) {
   uint8_t x = 0;
   for (size_t i = 0; i < n; i++) x ^= d[i];
@@ -139,8 +186,8 @@ static size_t readExact(uint8_t *dst, size_t n, uint32_t firstMs, uint32_t inter
   size_t got = 0;
   uint32_t deadline = millis() + firstMs;
   while (got < n) {
-    if (KLine.available()) {
-      dst[got++] = (uint8_t)KLine.read();
+    if (portAvailable()) {
+      dst[got++] = (uint8_t)portRead();
       deadline = millis() + interByteMs;
     } else if ((int32_t)(millis() - deadline) > 0) {
       break;
@@ -158,21 +205,22 @@ static KErr ds2Transact(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
   *respLen = 0;
   if (reqLen < 3 || reqLen > 255 || req[1] != reqLen) return E_BAD_REQUEST;
 
-  while (KLine.available()) KLine.read();  // drop stale bytes
-  KLine.write(req, reqLen);
-  KLine.flush();  // blocks until the last bit has left the UART
+  if (!portReady()) return E_NO_ADAPTER;
+
+  portDrain();  // drop stale bytes
+  portWrite(req, reqLen);
 
   if (cfgEcho) {
     uint8_t echo[260];
-    size_t n = readExact(echo, reqLen, 60, 20);
+    size_t n = readExact(echo, reqLen, 60 + PORT_EXTRA_MS, 20 + PORT_EXTRA_MS);
     if (n < reqLen) return E_ECHO_TIMEOUT;
     if (memcmp(echo, req, reqLen) != 0) return E_ECHO_MISMATCH;
   }
 
-  if (readExact(resp, 2, timeoutMs, 30) < 2) return E_HEADER_TIMEOUT;
+  if (readExact(resp, 2, timeoutMs + PORT_EXTRA_MS, 30 + PORT_EXTRA_MS) < 2) return E_HEADER_TIMEOUT;
   uint8_t total = resp[1];
   if (total < 3) return E_BAD_LENGTH;
-  if (readExact(resp + 2, total - 2, 60, 30) < (size_t)(total - 2)) return E_BODY_TIMEOUT;
+  if (readExact(resp + 2, total - 2, 60 + PORT_EXTRA_MS, 30 + PORT_EXTRA_MS) < (size_t)(total - 2)) return E_BODY_TIMEOUT;
   *respLen = total;
   if (xorChecksum(resp, total - 1) != resp[total - 1]) return E_CHECKSUM;
   return E_NONE;
@@ -189,8 +237,9 @@ static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
   switch (type) {
     case M_PING: {
       uint16_t mv = readVbattMv();
-      uint8_t out[4] = {MSLINK_FW_MAJOR, MSLINK_FW_MINOR, (uint8_t)(mv >> 8), (uint8_t)mv};
-      sendMsg(R_PING, out, 4);
+      // Byte 4: K-line adapter. 0 UART+transceiver, 1 FTDI, 2 CH340, 3 CP210x, 0xFE no cable.
+      uint8_t out[5] = {MSLINK_FW_MAJOR, MSLINK_FW_MINOR, (uint8_t)(mv >> 8), (uint8_t)mv, portAdapterCode()};
+      sendMsg(R_PING, out, 5);
       break;
     }
     case M_CONFIG: {
@@ -198,7 +247,7 @@ static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
       cfgBaud = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
       cfgParity = p[4];
       cfgEcho = p[5] != 0;
-      applyKLineConfig();
+      portConfigure();
       sendMsg(R_CONFIG, nullptr, 0);
       break;
     }
@@ -208,9 +257,9 @@ static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
       uint16_t timeoutMs = ((uint16_t)p[0] << 8) | p[1];
       uint8_t resp[260];
       size_t rl = 0;
-      digitalWrite(LED_PIN, HIGH);
+      led(0, 40, 0);
       KErr e = ds2Transact(p + 2, len - 2, timeoutMs, resp, &rl);
-      digitalWrite(LED_PIN, LOW);
+      led(0, 0, 0);
       if (e == E_NONE) sendMsg(R_TRANSACT, resp, rl);
       else sendError(e);
       break;
@@ -257,9 +306,9 @@ static void pumpStream() {
 
   uint8_t out[4 + 260];
   size_t rl = 0;
-  digitalWrite(LED_PIN, HIGH);
+  led(0, 40, 0);
   KErr e = ds2Transact(streamFrame, streamFrameLen, streamTimeoutMs, out + 4, &rl);
-  digitalWrite(LED_PIN, LOW);
+  led(0, 0, 0);
   if (e != E_NONE) { sendError(e); return; }
   uint32_t t = millis();
   out[0] = t >> 24; out[1] = t >> 16; out[2] = t >> 8; out[3] = t;
@@ -298,7 +347,10 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   analogReadResolution(12);
   rxQueue = xQueueCreate(1024, 1);
-  applyKLineConfig();
+#ifdef MSLINK_USB_HOST
+  usbser::begin();
+#endif
+  portConfigure();
 
   NimBLEDevice::init("MSLink");
   NimBLEDevice::setMTU(247);
@@ -319,9 +371,19 @@ void setup() {
 }
 
 void loop() {
+#ifdef MSLINK_USB_HOST
+  usbser::poll();
+#endif
   pumpInbound();
   pumpStream();
-  // Blink slowly while waiting for a phone.
-  if (!connected) digitalWrite(LED_PIN, (millis() / 500) % 2);
+  // Blue blink: waiting for a phone. Steady red: USB build with no cable.
+  // Green flicker: K-line traffic.
+  static uint32_t lastLed = 0;
+  if (millis() - lastLed > 100) {
+    lastLed = millis();
+    if (!portReady()) led(40, 0, 0);
+    else if (!connected) led(0, 0, (millis() / 500) % 2 ? 40 : 0);
+    else if (!streaming) led(0, 0, 0);
+  }
   delay(1);
 }

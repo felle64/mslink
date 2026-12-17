@@ -10,7 +10,7 @@ public enum BridgeMessage: Equatable, Sendable {
     case stream(intervalMs: UInt16, timeoutMs: UInt16, frame: DS2Frame)
     case stop
     // bridge -> phone
-    case pong(firmware: String, vbattMillivolts: UInt16)
+    case pong(firmware: String, vbattMillivolts: UInt16, adapter: Adapter = .transceiver)
     case configured
     case response(DS2Frame)
     case streamed(bridgeMillis: UInt32, frame: DS2Frame)
@@ -19,6 +19,44 @@ public enum BridgeMessage: Equatable, Sendable {
     case unknown(type: UInt8, payload: [UInt8])
 
     public enum Parity: UInt8, Sendable { case none = 0, even = 1, odd = 2 }
+
+    /// What the bridge drives the K-line with.
+    public enum Adapter: Equatable, Sendable, CustomStringConvertible {
+        case transceiver, ftdi, ch340, cp210x, noCable, other(UInt8)
+
+        init(code: UInt8) {
+            switch code {
+            case 0: self = .transceiver
+            case 1: self = .ftdi
+            case 2: self = .ch340
+            case 3: self = .cp210x
+            case 0xFE: self = .noCable
+            default: self = .other(code)
+            }
+        }
+
+        var code: UInt8 {
+            switch self {
+            case .transceiver: 0
+            case .ftdi: 1
+            case .ch340: 2
+            case .cp210x: 3
+            case .noCable: 0xFE
+            case .other(let c): c
+            }
+        }
+
+        public var description: String {
+            switch self {
+            case .transceiver: "K-line transceiver"
+            case .ftdi: "USB cable (FTDI)"
+            case .ch340: "USB cable (CH340)"
+            case .cp210x: "USB cable (CP210x)"
+            case .noCable: "No USB cable plugged in"
+            case .other(let c): "Adapter \(c)"
+            }
+        }
+    }
 
     public func encoded() -> [UInt8] {
         let (type, payload): (UInt8, [UInt8])
@@ -29,9 +67,9 @@ public enum BridgeMessage: Equatable, Sendable {
         case let .transact(t, f): (type, payload) = (0x03, be16(t) + f.bytes)
         case let .stream(i, t, f): (type, payload) = (0x04, be16(i) + be16(t) + f.bytes)
         case .stop: (type, payload) = (0x05, [])
-        case let .pong(fw, mv):
+        case let .pong(fw, mv, adapter):
             let parts = fw.split(separator: ".").compactMap { UInt8($0) }
-            (type, payload) = (0x81, [parts.first ?? 0, parts.dropFirst().first ?? 0] + be16(mv))
+            (type, payload) = (0x81, [parts.first ?? 0, parts.dropFirst().first ?? 0] + be16(mv) + [adapter.code])
         case .configured: (type, payload) = (0x82, [])
         case let .response(f): (type, payload) = (0x83, f.bytes)
         case let .streamed(ms, f): (type, payload) = (0x84, be32(ms) + f.bytes)
@@ -45,7 +83,9 @@ public enum BridgeMessage: Equatable, Sendable {
     static func decode(type: UInt8, payload p: [UInt8]) -> BridgeMessage {
         switch type {
         case 0x81 where p.count >= 4:
-            return .pong(firmware: "\(p[0]).\(p[1])", vbattMillivolts: UInt16(p[2]) << 8 | UInt16(p[3]))
+            // Firmware 1.0 sent 4 bytes; the adapter byte was added for USB-cable bridges.
+            return .pong(firmware: "\(p[0]).\(p[1])", vbattMillivolts: UInt16(p[2]) << 8 | UInt16(p[3]),
+                         adapter: p.count >= 5 ? Adapter(code: p[4]) : .transceiver)
         case 0x82: return .configured
         case 0x83: return .response(DS2Frame(unchecked: p))
         case 0x84 where p.count >= 4:
@@ -59,7 +99,7 @@ public enum BridgeMessage: Equatable, Sendable {
 }
 
 public enum BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
-    case echoTimeout, echoMismatch, headerTimeout, badLength, bodyTimeout, checksum, badRequest, busy
+    case echoTimeout, echoMismatch, headerTimeout, badLength, bodyTimeout, checksum, badRequest, busy, noAdapter
     case other(UInt8)
 
     init(code: UInt8) {
@@ -72,6 +112,7 @@ public enum BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
         case 6: self = .checksum
         case 7: self = .badRequest
         case 8: self = .busy
+        case 9: self = .noAdapter
         default: self = .other(code)
         }
     }
@@ -86,6 +127,7 @@ public enum BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
         case .checksum: 6
         case .badRequest: 7
         case .busy: 8
+        case .noAdapter: 9
         case .other(let c): c
         }
     }
@@ -100,6 +142,7 @@ public enum BridgeError: Error, Equatable, Sendable, CustomStringConvertible {
         case .checksum: "Checksum error on the K-line"
         case .badRequest: "The bridge rejected the request"
         case .busy: "The bridge is streaming; stop it first"
+        case .noAdapter: "No K+DCAN cable on the bridge's USB port (FTDI, CH340 or CP210x)"
         case .other(let c): "Bridge error \(c)"
         }
     }
