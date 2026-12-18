@@ -91,9 +91,14 @@ web: client connected
 ```
 
 `err` values are the KErr codes in `main.cpp`:
-- 1 echo timeout (cable not powered by the car / ignition off)
+- 1 echo timeout (cable's transceiver has no 12 V: not plugged into the car)
 - 2 echo mismatch
-- 3 DME didn't answer
+- 3 DME didn't answer. The echo comes from the cable itself (OBD pin 16 is
+  always live), so this is what ignition off looks like. It is also what a wrong
+  parity looks like: the DME ignores frames that aren't 8E1, but the echo still
+  matches. To rule out the ESP, plug the cable into the Mac and send `12 04 00 16`
+  at 9600 8E1 with pyserial (`~/.platformio/penv/bin/python` has it); the port
+  is `/dev/cu.usbserial-A6000001`
 - 4 bad length
 - 5 reply cut off
 - 6 checksum

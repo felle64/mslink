@@ -28,7 +28,11 @@ static SemaphoreHandle_t ctlDone, outDone;
 static StreamBufferHandle_t rx;
 
 static uint32_t wantBaud = 9600;
-static uint8_t wantParity = 1;
+static uint8_t wantParity = 1;  // bridge protocol: 0 none, 1 even, 2 odd
+
+// FTDI and CP210x number parity 0 none, 1 odd, 2 even: the opposite of ours.
+// Sending odd parity still echoes fine, but the DME silently ignores the frame.
+static uint8_t chipParity() { return wantParity == 1 ? 2 : wantParity == 2 ? 1 : 0; }
 
 // ------------------------------------------------------------ tasks/callbacks
 
@@ -115,7 +119,7 @@ static bool setupFTDI() {
   const uint8_t OUT = 0x40;
   uint16_t v, i;
   ftdiDivisor(wantBaud, &v, &i);
-  uint16_t data = 8 | ((uint16_t)wantParity << 8);  // 8 bits, parity, 1 stop
+  uint16_t data = 8 | ((uint16_t)chipParity() << 8);  // 8 bits, parity, 1 stop
   return control(OUT, 0x00, 0x0000, 0)          // reset
       && control(OUT, 0x03, v, i)                // baud
       && control(OUT, 0x04, data, 0)             // line
@@ -163,7 +167,7 @@ static bool setupCH340() {
 static bool setupCP210x() {
   const uint8_t OUT = 0x41;  // vendor, interface
   uint8_t baud[4] = {(uint8_t)wantBaud, (uint8_t)(wantBaud >> 8), (uint8_t)(wantBaud >> 16), (uint8_t)(wantBaud >> 24)};
-  uint16_t line = 0x0800 | ((uint16_t)wantParity << 4);  // 8 bits, parity, 1 stop
+  uint16_t line = 0x0800 | ((uint16_t)chipParity() << 4);  // 8 bits, parity, 1 stop
   return control(OUT, 0x00, 0x0001, ifaceNum)          // interface enable
       && control(OUT, 0x1E, 0, ifaceNum, baud, 4)      // baud
       && control(OUT, 0x03, line, ifaceNum)            // line
