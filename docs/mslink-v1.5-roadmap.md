@@ -4,7 +4,7 @@ Status: proposed | 2026-12-22
 
 ## Goal
 
-Turn MSLink into a modular E46 telemetry system. One ESP32-S3 is the in-car data server, and a second ESP32-S3 with PSRAM is dedicated to the round display. The server communicates with the DME and vehicle networks, decodes data once, and distributes it to the gauge, existing web/iOS clients, and eventually a Raspberry Pi for onboard log analysis.
+Turn MSLink into a modular E46 telemetry system. The newly received ESP32-S3 is the in-car data server, and the original ESP32-S3 already wired to the round display is the dedicated gauge client. The server communicates with the DME and vehicle networks, decodes data once, and distributes it to the gauge, existing web/iOS clients, and eventually a Raspberry Pi for onboard log analysis.
 
 Preserve the working MS42 v1.4 firmware and the three existing gauge screens. No ECU coding, map writes, CAN transmission or automatic tuning is part of this milestone.
 
@@ -21,16 +21,18 @@ ASC/DSC / DME / IKE --- CAN --- CAN transceiver ------+--> ESP32-S3 server
                                      |                    |                    |
                                   ESP-NOW             WebSocket / BLE    Wi-Fi telemetry
                                      |                    |                    |
-                               ESP32-S3 PSRAM          Phone / web        Raspberry Pi
+                               ESP32-S3 gauge          Phone / web        Raspberry Pi
                                round gauge             diagnostics         (future)
 ```
 
-- **Server:** original ESP32-S3, existing `esp32s3-usb` environment. Add an opt-in CAN variant, e.g. `esp32s3-usb-can`. Own all K-line polling, CAN reception, decoding, freshness checks and connection management.
-- **Display:** new ESP32-S3 with PSRAM, existing `gauge` environment. Own rendering, screen settings, BOOT controls, demo and reconnect/stale-data handling. It should not need ECU-specific knowledge.
+- **Server:** newly received ESP32-S3 (confirm PSRAM and exact board variant), existing `esp32s3-usb` environment. Add an opt-in CAN variant, e.g. `esp32s3-usb-can`. Own all K-line polling, CAN reception, decoding, freshness checks and connection management.
+- **Display:** original ESP32-S3 (no PSRAM), already wired to the panel, existing `gauge` environment. Own rendering, screen settings, BOOT controls, demo and reconnect/stale-data handling. It should not need ECU-specific knowledge.
 - **Wireless:** retain the existing ESP-NOW feed as the first working solution; keep both devices on the server AP's Wi-Fi channel. Existing web WebSocket and BLE stay compatible. Re-evaluate a versioned UDP feed over Wi-Fi if a common protocol for the Pi and additional displays is useful. Do not send all raw CAN frames to the display.
 - The display should boot and operate independently and show dashes for unavailable or expired values, not invented or frozen readings.
 
 ## Hardware
+
+**Owner clarification (2026-12-22):** The original board currently runs the combined `esp32s3-usb-display` firmware only for testing. It will remain physically connected to the round panel and become the dedicated display. The newly received board will become the server. This supersedes the earlier board assignment in CLAUDE.md and session notes. Do not move the display wiring to the new board.
 
 ### Server
 
@@ -44,7 +46,7 @@ ASC/DSC / DME / IKE --- CAN --- CAN transceiver ------+--> ESP32-S3 server
 
 ### Display
 
-Move the ST77916 360x360 QSPI panel to the new board using the current display wiring in `firmware/src/gauge/display.h` / `display.cpp` and CLAUDE.md (verify actual board pin availability). Preserve the current rendering buffers initially; only use PSRAM for additional assets/buffers after verifying the board configuration and performance.
+Keep the ST77916 360x360 QSPI panel connected exactly as it is to the original board. Preserve the existing no-PSRAM rendering buffers and screen modes. The display will run `gauge` once the new server is ready; the current combined firmware is the fallback during testing.
 
 ## CAN signal discovery
 
@@ -104,7 +106,7 @@ Subsequent versioned telemetry format can contain sequence number, monotonic ser
 
 ## Milestones
 
-- [ ] **M0 — split v1.4:** flash original board with `esp32s3-usb`, new display board with `gauge`; verify all three screens, ESP-NOW data, demo, BOOT, web controls, BLE and independent reboot/reconnection.
+- [ ] **M0 — split v1.4:** flash the newly received server board with `esp32s3-usb` first, then flash the original wired display board with `gauge`; verify all three screens, ESP-NOW data, demo, BOOT, web controls, BLE and independent reboot/reconnection.
 - [ ] **M1 — power:** resolve cable power-cycle issue; test repeated key-off/on cycles, cold boot, USB reconnect and DME reply.
 - [ ] **M2 — passive CAN:** add optional server environment; receive and log real CAN frames without transmitting. Confirm DS2 and UI keep working.
 - [ ] **M3 — speed:** validate ASC1/ICL3/wheel speed data against reference measurements; wire validated speed into remote gauge `Values.speed` and `speedOk`; ensure lost signal returns to dashes.
