@@ -135,6 +135,16 @@ bank (1 A or more) on the **COM/UART** port. With the IN-OUT pad bridged,
 that 5 V also reaches the native port and the cable. The phone then uses the
 MSLink Wi-Fi.
 
+**Known problem: the cable must not stay in the OBD socket with the car off.**
+OBD pin 16 is always live, so the cable's K-line side stays powered while the
+ESP (and the FTDI's USB side) is off. That back-feeds the FT232R, so it never
+fully powers down, and on the next start it won't enumerate. The log shows
+`HUB: Stage failed: CHECK_SHORT_DEV_DESC` and no `usb: cable` line. Replugging
+the cable's USB end doesn't clear it (tested 2026-12-19); only pulling the OBD
+plug does. Firmware can't fix this. Planned fix: an OBD adapter that feeds the
+cable's pin 16 from switched 12 V (on BMWs, OBD pin 1 should be KL15; measure
+before using it), or later an L9637D wired to the ESP instead of the cable.
+
 In `esp32s3-usb-display` the OBD-voltage ADC moved from GPIO 4 (now a display
 pin) to GPIO 1, and nothing is wired there, so the Bridge tab's "OBD voltage"
 reads wrong on that board. The battery value on the gauge and the Live tab
