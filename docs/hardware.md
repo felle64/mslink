@@ -20,6 +20,57 @@ ESP32 talks to the K-line, either through your existing K+DCAN cable
 
 ## Option A: ESP32-S3 + your existing K+DCAN USB cable (no soldering)
 
+### Current installation: separate server and receiver (2026-12-25)
+
+The new N16R8 runs `esp32s3-usb` (16 MB quad flash, 8 MB octal PSRAM).
+The existing round-display board is the ESP-NOW receiver (`gauge`). A board
+still running the old combined `esp32s3-usb-display` build must be changed to
+`gauge` before it can receive the separate server; do not flash it as part of
+server work. Both use Wi-Fi channel 1 by default.
+
+The OBD connector daughterboard has been removed from the INPA cable; the
+original FTDI USB interface and K-line transceiver PCB remain. Direct USB:
+
+| ESP32-S3 server | FTDI PCB USB side |
+|---|---|
+| GPIO20 | D+ |
+| GPIO19 | D- |
+| GND | USB ground |
+| Verified regulated 5 V supply | USB VBUS |
+
+Flash/monitor via the separate COM/UART port; leave native USB disconnected
+from the Mac when the FTDI is wired to GPIO19/20. Verify 5 V at the FTDI's
+VBUS-to-USB-ground pads with a meter. The GPIOs do not supply VBUS. Only
+bridge a board's VBUS solder jumper after verifying its actual supply path.
+
+The owner's retained INPA PCB **vehicle-side nine-pin connector** map
+(these are PCB connector positions, not OBD socket pin numbers):
+
+| PCB pin | Signal |
+|---|---|
+| 1 | OBD 1 |
+| 2 | CAN High |
+| 3 | CAN Low |
+| 4 | Ground |
+| 5 | Fused ignition-switched 12 V (KL15) |
+| 6 | L-line |
+| 7 | K-line |
+| 8 | OBD 2 |
+| 9 | OBD 10 |
+
+Final power comes from ignition-switched KL15: fused 12 V to the PCB's
+vehicle power input, and a regulated 12-to-5 V supply for the ESP32 and USB
+VBUS, with common ground. Do not use permanent battery power for this
+installation. USB VBUS must not receive KL15's 12 V. Verify the switched
+source and converter output physically before connecting them. The firmware
+continues to use MS42 DS2 on K-line at 9600 8E1; it does not use CAN or L-line.
+
+Bench testing has no ECU attached: missing echo/ident is expected. USB host
+enumeration must still be checked independently of ECU communication. See
+`bench-test-2026-12-25.md` for results and remaining physical checks.
+
+### Original intact-cable arrangement (reference)
+
 The quickest way onto a real car, using the same cable mslive used:
 
 ```
@@ -34,13 +85,16 @@ OBD ── K+DCAN cable ──USB-A── OTG adapter ──USB-C── ESP32-S3
 * **Cables supported:** FTDI (FT232), CH340/CH341 and CP210x, which covers
   nearly every K+DCAN cable. Check yours with `lsusb` on Linux: vendor
   `0403` = FTDI, `1a86` = CH340, `10c4` = CP210x.
-* **Clone boards: bridge the `IN-OUT` pad.** Otherwise the native USB port
-  does not output 5 V and the cable stays dead.
+* **Native USB power varies by board.** The [Espressif DevKitC-1 v1.0](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.0.html)
+  needs external peripheral power. Check the exact board schematic and
+  verify VBUS under load before relying on a clone's native port. The old
+  board's `IN-OUT` jumper instructions do not establish the new board's wiring.
 * **Which port is which:** one USB-C port goes to a USB-serial chip
   (flashing and monitor); the other is the S3's native USB, which is where
   the cable goes. Check the board's labels.
-* **Power in the car:** 12→5 V buck from OBD pin 16 into `5Vin` and GND.
-  It powers the board and the cable's USB side.
+* **Power in the car:** for the current installation, use fused switched
+  KL15 into the 12→5 V buck, then `5Vin`/GND and USB VBUS. The original intact
+  cable took its vehicle-side supply from permanent OBD pin 16.
 * **Pins to leave alone on N16R8 boards:** GPIO 19/20 (USB), 35–37 (PSRAM).
   The RGB LED is GPIO 48 (38 on some boards: change `LED_PIN`).
 * Optional OBD voltage sense: 100k/22k divider into GPIO 4.
@@ -204,7 +258,7 @@ flickers on each K-line transaction.
 
 ## Status
 
-The firmware compiles for all four targets. **It has not been tested on a car
-yet.** Bench-test it with a 12 V supply first: send PING from the app's
-Setup tab and check that the voltage reads right before you plug it into a
-car.
+MS42 identification and live values worked in the car with the previous
+combined-board setup. The separate N16R8 server is now being bench tested;
+see `bench-test-2026-12-25.md`. The optional OBD ADC requires a wired voltage
+divider; a floating ADC reading is not a valid vehicle-voltage measurement.

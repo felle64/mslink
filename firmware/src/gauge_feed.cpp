@@ -44,13 +44,22 @@ void begin() {
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
   }
-  if (esp_now_init() != ESP_OK) return;
+  esp_err_t err = esp_now_init();
+  if (err != ESP_OK) {
+    Serial.printf("gauge: ESP-NOW init failed: %s\n", esp_err_to_name(err));
+    return;
+  }
   esp_now_peer_info_t peer = {};
   memcpy(peer.peer_addr, BROADCAST, 6);
   peer.channel = 0;
   peer.encrypt = false;
-  if (esp_now_add_peer(&peer) != ESP_OK) return;
+  err = esp_now_add_peer(&peer);
+  if (err != ESP_OK) {
+    Serial.printf("gauge: ESP-NOW broadcast peer failed: %s\n", esp_err_to_name(err));
+    return;
+  }
   ready = true;
+  Serial.printf("gauge: ESP-NOW ready, channel %d, STA MAC %s\n", WiFi.channel(), WiFi.macAddress().c_str());
 }
 
 bool onIdent(const uint8_t *r, size_t n) {
@@ -123,7 +132,12 @@ void poll() {
   CanPacket p;
   p.count = 0;
   put(p, 0x80000010, 3, ctrl);
-  esp_now_send(BROADCAST, (const uint8_t *)&p, 1 + p.count * sizeof(CanFrame));
+  esp_err_t err = esp_now_send(BROADCAST, (const uint8_t *)&p, 1 + p.count * sizeof(CanFrame));
+  static bool logged = false;
+  if (!logged || err != ESP_OK) {
+    Serial.printf("gauge: control broadcast %s\n", err == ESP_OK ? "queued" : esp_err_to_name(err));
+    logged = true;
+  }
 }
 
 void onReply(const uint8_t *req, size_t reqLen, const uint8_t *r, size_t n) {

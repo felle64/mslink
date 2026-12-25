@@ -49,8 +49,10 @@ void begin(BytesFn onBytes, EventFn onOpen, EventFn onAllClosed) {
   closedFn = onAllClosed;
 
   // AP_STA keeps the STA interface up for ESP-NOW (gauge_feed) without joining anything.
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(MSLINK_AP_SSID, MSLINK_AP_PASS, MSLINK_AP_CHANNEL);
+  bool apReady = WiFi.mode(WIFI_AP_STA) &&
+                 WiFi.softAP(MSLINK_AP_SSID, MSLINK_AP_PASS, MSLINK_AP_CHANNEL);
+  Serial.printf("web: Wi-Fi \"%s\" %s, IP %s, channel %d\n", MSLINK_AP_SSID,
+                apReady ? "started" : "FAILED", WiFi.softAPIP().toString().c_str(), WiFi.channel());
 #ifdef MSLINK_STA_SSID
 #ifndef MSLINK_STA_PASS
 #define MSLINK_STA_PASS ""
@@ -74,6 +76,7 @@ void begin(BytesFn onBytes, EventFn onOpen, EventFn onAllClosed) {
   ws.begin();
   ws.onEvent(onWs);
   MDNS.addService("http", "tcp", 80);
+  Serial.println("web: HTTP :80, WebSocket :81");
 }
 
 void poll() {

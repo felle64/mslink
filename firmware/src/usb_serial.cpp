@@ -98,9 +98,19 @@ static bool control(uint8_t bmReq, uint8_t req, uint16_t value, uint16_t index,
   ctlX->callback = ctlCb;
   ctlX->timeout_ms = 1000;
   xSemaphoreTake(ctlDone, 0);
-  if (usb_host_transfer_submit_control(client, ctlX) != ESP_OK) return false;
-  if (xSemaphoreTake(ctlDone, pdMS_TO_TICKS(1500)) != pdTRUE) return false;
-  if (ctlX->status != USB_TRANSFER_STATUS_COMPLETED) return false;
+  esp_err_t err = usb_host_transfer_submit_control(client, ctlX);
+  if (err != ESP_OK) {
+    Serial.printf("usb: control request %02x submit failed: %s\n", req, esp_err_to_name(err));
+    return false;
+  }
+  if (xSemaphoreTake(ctlDone, pdMS_TO_TICKS(1500)) != pdTRUE) {
+    Serial.printf("usb: control request %02x timed out\n", req);
+    return false;
+  }
+  if (ctlX->status != USB_TRANSFER_STATUS_COMPLETED) {
+    Serial.printf("usb: control request %02x failed, transfer status %d\n", req, ctlX->status);
+    return false;
+  }
   if (len && in && data) memcpy(data, ctlX->data_buffer + sizeof(usb_setup_packet_t), len);
   return true;
 }
@@ -201,11 +211,16 @@ static void openDevice(uint8_t addr) {
 
   const usb_device_desc_t *dd;
   usb_host_get_device_descriptor(d, &dd);
+  Serial.printf("usb: enumerated %04x:%04x at address %u\n", dd->idVendor, dd->idProduct, addr);
   Adapter a = dd->idVendor == 0x0403 ? Adapter::FTDI
             : dd->idVendor == 0x1A86 ? Adapter::CH340
             : dd->idVendor == 0x10C4 ? Adapter::CP210x
             : Adapter::None;
-  if (a == Adapter::None) { usb_host_device_close(client, d); return; }
+  if (a == Adapter::None) {
+    Serial.println("usb: unsupported adapter");
+    usb_host_device_close(client, d);
+    return;
+  }
 
   // First interface with a bulk IN and a bulk OUT endpoint.
   const usb_config_desc_t *cd;
@@ -229,6 +244,7 @@ static void openDevice(uint8_t addr) {
     off += len;
   }
   if (!in || !out || usb_host_interface_claim(client, d, inIf, 0) != ESP_OK) {
+    Serial.println("usb: no usable bulk IN/OUT interface");
     usb_host_device_close(client, d);
     return;
   }
@@ -241,7 +257,13 @@ static void openDevice(uint8_t addr) {
   epIn = in;
   epOut = out;
   mpsIn = mps ? mps : 64;
-  if (!applyConfig()) { closeDevice(); return; }
+  if (!applyConfig()) {
+    Serial.println("usb: adapter configuration failed");
+    closeDevice();
+    return;
+  }
+  Serial.printf("usb: configured %u 8%c1, DTR/RTS on\n", wantBaud,
+                wantParity == 1 ? 'E' : wantParity == 2 ? 'O' : 'N');
 
   xStreamBufferReset(rx);
   inX->device_handle = dev;
@@ -250,6 +272,7 @@ static void openDevice(uint8_t addr) {
   inX->num_bytes = 64;
   inX->timeout_ms = 0;
   inActive = usb_host_transfer_submit(inX) == ESP_OK;
+  if (!inActive) Serial.println("usb: failed to start bulk IN transfer");
 }
 
 // ------------------------------------------------------------ public
@@ -258,12 +281,14 @@ void begin() {
   ctlDone = xSemaphoreCreateBinary();
   outDone = xSemaphoreCreateBinary();
   rx = xStreamBufferCreate(1024, 1);
+  configASSERT(ctlDone && outDone && rx);
 
   usb_host_config_t hc = {};
   hc.skip_phy_setup = false;
   hc.intr_flags = ESP_INTR_FLAG_LEVEL1;
   ESP_ERROR_CHECK(usb_host_install(&hc));
-  xTaskCreatePinnedToCore(hostLibTask, "usbhost", 4096, nullptr, 5, nullptr, 0);
+  BaseType_t hostTask = xTaskCreatePinnedToCore(hostLibTask, "usbhost", 4096, nullptr, 5, nullptr, 0);
+  configASSERT(hostTask == pdPASS);
 
   usb_host_client_config_t cc = {};
   cc.is_synchronous = false;
@@ -271,11 +296,13 @@ void begin() {
   cc.async.client_event_callback = clientEvent;
   cc.async.callback_arg = nullptr;
   ESP_ERROR_CHECK(usb_host_client_register(&cc, &client));
-  xTaskCreatePinnedToCore(clientTask, "usbclient", 4096, nullptr, 5, nullptr, 0);
+  BaseType_t eventTask = xTaskCreatePinnedToCore(clientTask, "usbclient", 4096, nullptr, 5, nullptr, 0);
+  configASSERT(eventTask == pdPASS);
 
-  usb_host_transfer_alloc(64 + sizeof(usb_setup_packet_t), 0, &ctlX);
-  usb_host_transfer_alloc(64, 0, &inX);
-  usb_host_transfer_alloc(64, 0, &outX);
+  ESP_ERROR_CHECK(usb_host_transfer_alloc(64 + sizeof(usb_setup_packet_t), 0, &ctlX));
+  ESP_ERROR_CHECK(usb_host_transfer_alloc(64, 0, &inX));
+  ESP_ERROR_CHECK(usb_host_transfer_alloc(64, 0, &outX));
+  Serial.println("usb: host initialized, D+ GPIO20 / D- GPIO19; waiting for cable");
 }
 
 void poll() {

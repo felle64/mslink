@@ -1,5 +1,8 @@
 # MSLink session summary (December 2026)
 
+> Historical notes. See the [shared handoff](../AGENTS.md) for the current
+> setup. The new N16R8 runs the server and the original board keeps the display.
+
 ## Where things stand
 
 - The bridge and the gauge run together on the one ESP32-S3 (env
@@ -83,6 +86,6 @@ another machine can pick up from here.
 - **Road speed:** record a drive at a few steady speeds (web page: Live →
   Start → Record → Save log) to find the byte that tracks the speedometer.
 - **iOS app:** add the gauge screen buttons.
-- **Second board** (when the PSRAM one arrives): `gauge` on the new board,
-  `esp32s3-usb` on this one.
+- **Second board** (updated 2026-12-25) — `esp32s3-usb` on the new N16R8,
+  `gauge` on the original display board.
 - **Commit** the CLAUDE.md note about the cable problem.

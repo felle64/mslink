@@ -439,6 +439,9 @@ static void webClosed() {
 void setup() {
   Serial.begin(115200);
   Serial.printf("\nMSLink bridge fw %d.%d\n", MSLINK_FW_MAJOR, MSLINK_FW_MINOR);
+  Serial.printf("board: %s rev %d, flash %u bytes, PSRAM %u bytes (%u free)\n",
+                ESP.getChipModel(), ESP.getChipRevision(), ESP.getFlashChipSize(),
+                ESP.getPsramSize(), ESP.getFreePsram());
   pinMode(LED_PIN, OUTPUT);
   analogReadResolution(12);
   rxQueue = xQueueCreate(1024, 1);
@@ -448,7 +451,6 @@ void setup() {
   portConfigure();
 #ifdef MSLINK_WEB
   web::begin(webBytes, webOpen, webClosed);  // before gauge: it sets the Wi-Fi mode
-  Serial.println("web: Wi-Fi \"MSLink\", open http://192.168.4.1");
 #endif
 #ifdef MSLINK_GAUGE_FEED
   gauge::begin();
@@ -469,7 +471,7 @@ void setup() {
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
-  adv->start();
+  Serial.printf("ble: MSLink advertising %s\n", adv->start() ? "started" : "FAILED");
 }
 
 void loop() {

@@ -1,5 +1,10 @@
 # MSLink: notes for Claude Code
 
+Read and maintain the shared Codex and Claude handoff before relying on
+older session notes.
+
+@AGENTS.md
+
 MSLink reads live data, ident and fault memory from BMW Siemens DMEs (MS42
 first) over the K-line, using the DS2 protocol at 9600 baud 8E1. A phone can't
 drive the K-line itself, so an **ESP32 bridge** does it. The phone talks to the
@@ -30,12 +35,18 @@ github.com/felle64/mslive.
 
 ## Flashing the bridge from the Mac
 
+**Current setup (2026-12-25): two separate boards.** The new ESP32-S3 N16R8
+is the server (`esp32s3-usb`); the existing round-display board is the receiver
+(`gauge`). Do not flash the display board while working on the server. Older
+one-board instructions and the December session summary describe the previous
+setup. See `docs/bench-test-2026-12-25.md` for the latest measured results.
+
 ### Which env
 
 | Board / hardware | env |
 |---|---|
-| **ESP32-S3 with the 1.53" display wired on, + the FTDI K+DCAN cable: bridge and display on one board. This is the current setup** | `esp32s3-usb-display` |
-| ESP32-S3 DevKitC-1 clone + the FTDI K+DCAN cable, bridge only | `esp32s3-usb` |
+| **New ESP32-S3 N16R8 server + retained FTDI/K-line PCB, separate from the display** | `esp32s3-usb` |
+| Previous combined bridge/display setup, retained for compatibility | `esp32s3-usb-display` |
 | ESP32-S3 with only the display, fed over ESP-NOW by a separate bridge | `gauge` |
 | ESP32-S3 + L9637D transceiver on GPIO 17/18 | `esp32s3` |
 | Classic ESP32 + L9637D | `esp32dev` |
@@ -51,26 +62,36 @@ git clone git@github.com:felle64/mslink.git && cd mslink
 If `pio` isn't on the PATH but the VS Code PlatformIO extension is installed,
 use `~/.platformio/penv/bin/pio` (that's how the owner's Mac is set up).
 
-On the clone board, bridge the **IN-OUT** solder pad (a blob of solder across
-the two pads). Without it, the native USB port gives the cable no 5 V.
+For direct wiring, GPIO20 is USB D+, GPIO19 is USB D-, with common USB ground
+and a separately verified 5 V USB VBUS supply. Do not connect the Mac to the
+native port at the same time. A native-port VBUS jumper is board-specific:
+measure the supply path before bridging any pads. The retained PCB's
+vehicle-side pin 5 is fused ignition-switched **12 V**, not USB VBUS.
 
 ### The two USB-C ports on the S3 board
 
 - **COM / UART** (via the onboard USB-serial chip): flash and serial monitor
   go here, connected to the Mac.
-- **USB** (native, GPIO 19/20): the K+DCAN cable goes here, through a
-  USB-C-to-USB-A OTG adapter.
+- **USB** (native, GPIO 19/20) shares the data lines wired directly to the
+  INPA PCB. Leave this socket empty while using the direct wiring.
 
 ### Flash and watch
 
 ```bash
 cd firmware
 pio device list                           # find the COM port (see below)
-pio run -e esp32s3-usb-display -t upload  # current one-board setup; add --upload-port /dev/cu.xxx if several boards are plugged in
-pio device monitor -b 115200              # Ctrl+C to quit
+pio run -e esp32s3-usb -t upload --upload-port /dev/cu.usbserial-A5069RR4
+pio device monitor -p /dev/cu.usbserial-A5069RR4 -b 115200  # Ctrl+C to quit
 ```
 
-The owner's board has a WCH **CH343** USB-serial chip (USB `1A86:55D3`), which
+The new server's verified COM/UART port is `/dev/cu.usbserial-A5069RR4`
+(USB `0403:6001`, serial `A5069RR4`). Esptool identified ESP32-S3 rev v0.2,
+MAC `cc:68:c7:97:50:1c`, 16 MB quad flash; the N16R8 build initializes 8 MB
+octal PSRAM. This Mac-side FTDI interface is **not proof** that the separate
+INPA PCB has enumerated on the ESP's USB host. That requires an ESP serial
+`usb: enumerated ...` / `usb: cable ...` line.
+
+The older display board has a WCH **CH343** USB-serial chip (USB `1A86:55D3`), which
 macOS lists as `/dev/cu.usbmodem<serial>`, e.g. `/dev/cu.usbmodem5B7A1691031`.
 Other clones show up as `/dev/cu.usbserial-*` or `/dev/cu.wchusbserial*`.
 
@@ -114,12 +135,13 @@ RGB LED (GPIO 48):
 
 ### Test plan for the FTDI cable
 
-1. **Bench, no car.** Flash, plug the cable into the native port via OTG.
-   - The monitor must print `usb: cable 0403:6001, adapter code 1`. The LED goes from red to blue.
-   - If it stays `usb: no cable`, check the IN-OUT pad and the OTG adapter.
+1. **Bench, no car.** Verify 5 V at the retained PCB's USB VBUS and GND pads.
+   - Capture the actual VID/PID from the server at 115200 baud. Expect
+     `usb: cable 0403:6001, adapter code 1` after successful configuration.
+   - If the host keeps waiting, check VBUS, ground and the direct USB data pair.
 2. **Phone on Wi-Fi.** Join **MSLink** (password `mslink123`) and open **http://192.168.4.1**.
    - Bridge tab: firmware 1.4, "USB cable · FTDI".
-   - DS2 requests will fail with "no echo" until the cable gets 12 V from the car. The K+DCAN cable's transceiver is powered from OBD pin 16.
+   - Without vehicle-side power on PCB pin 5, a DS2 echo timeout is expected.
 3. **In the car, ignition on.**
    - Faults tab → Identify DME → part number 7500255 · MS42.
    - Live tab → Start. Expect roughly 10 Hz and sensible coolant and battery values.
@@ -129,14 +151,15 @@ RGB LED (GPIO 48):
 ### Power in the car
 
 No laptop is needed in the car. The K+DCAN cable does **not** power the ESP:
-it takes 12 V from OBD pin 16 only for its own transceiver, and its USB side
-is powered *by* the ESP. Feed the board 5 V from a USB car charger or power
-bank (1 A or more) on the **COM/UART** port. With the IN-OUT pad bridged,
-that 5 V also reaches the native port and the cable. The phone then uses the
-MSLink Wi-Fi.
+its vehicle-side transceiver needs 12 V, and its USB side needs 5 V VBUS.
+For the current disassembled-PCB installation, use fused ignition-switched
+KL15 for vehicle-side pin 5 and a regulated 12-to-5 V converter for the ESP
+and FTDI USB VBUS, with common ground. Verify both supplies separately;
+do not assume that USB power reaches a board's 5V header or native VBUS.
+The phone then uses the MSLink Wi-Fi.
 
 **Known problem: the cable must not stay in the OBD socket with the car off.**
-OBD pin 16 is always live, so the cable's K-line side stays powered while the
+In the original intact OBD cable, OBD pin 16 is always live, so the cable's K-line side stays powered while the
 ESP (and the FTDI's USB side) is off. That back-feeds the FT232R, so it never
 fully powers down, and on the next start it won't enumerate. The log shows
 `HUB: Stage failed: CHECK_SHORT_DEV_DESC` and no `usb: cable` line. Replugging
@@ -159,13 +182,13 @@ comes from the DME, not this ADC.
 - The library's ST77916 init is for the 1.8" panel (rainbow stripes here).
   `Panel153` in `display.cpp` sends `st77916_153_init.h` instead, so the
   library stays stock. Never patch files in `.pio/`.
-- The current board (16 MB flash, **no PSRAM**; esptool shows no embedded
-  PSRAM) runs bridge and display together. Moving parts are drawn
+- The original display board (16 MB flash, **no PSRAM**) previously ran
+  bridge and display together. Moving parts are drawn
   anti-aliased into two RAM buffers (`poolA` 72 KB, `poolB` 14 KB, allocated
   once and shared by the screens) and sent in one go, so no PSRAM is needed
   and nothing flickers. About 130 KB of heap is left with Wi-Fi and BLE up.
-  A second S3 with PSRAM is coming; it will be the display-only board
-  (`gauge`), and this one becomes the bridge.
+  This board remains the display receiver (`gauge`). The new N16R8 runs the
+  separate server (`esp32s3-usb`); do not swap their roles.
 - Screens: 0 classic needle with the coolant number below, 1 digital (coolant,
   oil, intake air, battery), 2 rpm (ring + rpm, road speed). Set by the GAUGE
   message (0x06) from the web page's Classic / Digital / RPM buttons, or the BOOT
@@ -188,8 +211,9 @@ comes from the DME, not this ADC.
 - To check a design change without the board, it helps to render a preview
   PNG on the computer with the same maths (Pillow), and compare it with the
   owner's reference photos before flashing.
-- Before flashing, check which board is plugged in: both are S3 boards on a
-  CH343 port, and a bridge-only build has no display code (black screen).
+- Check the target MAC before flashing. The server uses an FT232R programming
+  port and the original display used a CH343. A bridge-only build leaves the
+  display black.
 
 ## Rules
 
@@ -237,10 +261,15 @@ code; CI builds it on Linux.
 - Keep all code changes inside this repo. Don't edit their other project
   folders (e.g. the Nextcloud `bmw_esp` sketches), even if code started there;
   bring it into the repo instead.
-- Hardware right now: **one** ESP32-S3 with the display wired on, running
-  `esp32s3-usb-display`. Never flash a bridge-only env onto it (the screen goes
-  black). When the PSRAM board arrives: `gauge` on the new board,
-  `esp32s3-usb` on this one.
+- Hardware right now: **two** ESP32 boards. The existing display board is
+  the receiver; the new N16R8 is the server. Use `esp32s3-usb` only for the
+  new server. The display receiver uses `gauge`; do not flash it unless asked.
+  If it still runs `esp32s3-usb-display`, it has no ESP-NOW receive handler
+  and needs a separately authorized receiver flash before an end-to-end test.
+- The INPA OBD daughterboard is removed; retain the FTDI and K-line PCB.
+  Final power is ignition-switched KL15 for both sides, with a regulated 5 V
+  USB/ESP supply and fused 12 V for the transceiver. See `docs/hardware.md`
+  for the owner's nine-pin connector map. Bench tests have no ECU attached.
 - Commit or push only when asked.
 
 ## Next steps
@@ -252,7 +281,8 @@ code; CI builds it on Linux.
   all three places).
 - iOS app: `BLEBridge.setGauge(_:demo:)` exists, but there are no buttons
   for it in the app yet.
-- Second board (PSRAM): flash `gauge` on it and `esp32s3-usb` on the current one.
+- Separate boards: server on new N16R8 (`esp32s3-usb`), receiver on the
+  existing round-display board (`gauge`). Verify the receiver separately.
 
 ## Related projects (not in this repo)
 
