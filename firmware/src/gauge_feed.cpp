@@ -5,6 +5,10 @@
 #include <esp_now.h>
 #include <string.h>
 
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+#include "kbus_gauge.h"
+#endif
+
 #ifdef MSLINK_LOCAL_DISPLAY
 #include "gauge/display.h"
 #endif
@@ -108,7 +112,40 @@ void endDemo() {
   if (ctrlSet && (ctrl[1] & 1)) setControl(ctrl[0], ctrl[1] & ~1);
 }
 
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+static KbusGauge cluster;
+
+void onKbusByte(uint8_t byte) { cluster.push(byte, millis()); }
+void resetKbus() { cluster = KbusGauge{}; }
+
+static void sendKbus() {
+  static uint32_t lastSent = 0;
+  const uint32_t now = millis();
+  cluster.expire(now);
+  if (!ready || now - lastSent < 500 || (!cluster.rpmValid && !cluster.coolantValid)) return;
+  lastSent = now;
+  CanPacket p = {};
+  if (cluster.rpmValid) {
+    uint8_t d[8] = {0, 0, (uint8_t)cluster.rpmRaw, (uint8_t)(cluster.rpmRaw >> 8)};
+    put(p, 0x316, 8, d);
+  }
+  if (cluster.coolantValid) {
+    uint8_t d[8] = {0, cluster.coolantRaw};
+    put(p, 0x329, 8, d);
+  }
+  esp_err_t err = esp_now_send(BROADCAST, (const uint8_t *)&p, 1 + p.count * sizeof(CanFrame));
+  static bool logged = false;
+  if (!logged || err != ESP_OK) {
+    Serial.printf("gauge: K-Bus broadcast %s\n", err == ESP_OK ? "queued" : esp_err_to_name(err));
+    logged = err == ESP_OK;
+  }
+}
+#endif
+
 void poll() {
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+  sendKbus();
+#endif
 #ifdef MSLINK_LOCAL_DISPLAY
   static uint8_t appliedSeq = 0;
   if (ctrlSet && ctrl[2] != appliedSeq) {

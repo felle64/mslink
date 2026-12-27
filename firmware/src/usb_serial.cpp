@@ -335,6 +335,10 @@ int read() {
 void clearRx() { xStreamBufferReset(rx); }
 
 size_t write(const uint8_t *data, size_t len) {
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+  // Fail closed even if another caller tries to submit UART data.
+  return 0;
+#else
   size_t sent = 0;
   while (sent < len && dev) {
     size_t n = min<size_t>(64, len - sent);
@@ -351,6 +355,7 @@ size_t write(const uint8_t *data, size_t len) {
     sent += n;
   }
   return sent;
+#endif
 }
 
 }  // namespace usbser

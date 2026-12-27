@@ -43,6 +43,10 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 
+#if defined(MSLINK_KBUS_LISTEN_ONLY) && (!defined(MSLINK_USB_HOST) || defined(MSLINK_LOCAL_DISPLAY))
+#error K-Bus capture requires the separate esp32s3-usb server
+#endif
+
 #ifdef MSLINK_USB_HOST
 #include "usb_serial.h"
 #endif
@@ -269,6 +273,13 @@ static uint16_t readVbattMv() {
 }
 
 static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+  // Keep the receiver at 9600 8E1 and reject requests from both transports.
+  if (type == M_CONFIG || type == M_TRANSACT || type == M_STREAM) {
+    sendError(E_BUSY);
+    return;
+  }
+#endif
   switch (type) {
     case M_PING: {
       uint16_t mv = readVbattMv();
@@ -361,7 +372,43 @@ static void pumpStream() {
 
 // ---------------------------------------------------------------- gauge feed
 
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+// Feed the gauge byte-by-byte and retain raw chunks for tools/kbus.py.
+static void pumpKbus() {
+  static uint8_t data[48];
+  static size_t n = 0;
+  static uint32_t lastRx = 0, lastReport = 0, count = 0;
+  if (!portReady()) {
+    n = count = 0;
+    return;
+  }
+  while (n < sizeof(data) && portAvailable()) {
+    int b = portRead();
+    if (b < 0) break;
 #ifdef MSLINK_GAUGE_FEED
+    gauge::onKbusByte((uint8_t)b);
+#endif
+    data[n++] = b;
+    ++count;
+    lastRx = millis();
+  }
+  if (n == sizeof(data) || (n && millis() - lastRx >= 12)) {
+    const char hex[] = "0123456789ABCDEF";
+    char line[2 * sizeof(data) + 1];
+    for (size_t i = 0; i < n; ++i) {
+      line[2*i] = hex[data[i] >> 4];
+      line[2*i+1] = hex[data[i] & 15];
+    }
+    line[2*n] = 0;
+    Serial.printf("kbus: rx %s\n", line);
+    n = 0;
+  }
+  if (millis() - lastReport >= 5000) {
+    Serial.printf("kbus: listen only, %u bytes\n", count);
+    lastReport = millis();
+  }
+}
+#elif defined(MSLINK_GAUGE_FEED)
 // Polls on its own whenever the phone is not streaming (connected or not).
 // Everything runs in loop(), so this never overlaps a phone TRANSACT.
 static void pumpGauge() {
@@ -438,6 +485,9 @@ static void webClosed() {
 
 void setup() {
   Serial.begin(115200);
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+  Serial.println("kbus: listen only, DS2 disabled");
+#endif
   Serial.printf("\nMSLink bridge fw %d.%d\n", MSLINK_FW_MAJOR, MSLINK_FW_MINOR);
   Serial.printf("board: %s rev %d, flash %u bytes, PSRAM %u bytes (%u free)\n",
                 ESP.getChipModel(), ESP.getChipRevision(), ESP.getFlashChipSize(),
@@ -480,6 +530,9 @@ void loop() {
   static bool wasReady = false;
   if (portReady() != wasReady) {
     wasReady = portReady();
+#if defined(MSLINK_KBUS_LISTEN_ONLY) && defined(MSLINK_GAUGE_FEED)
+    gauge::resetKbus();
+#endif
     if (wasReady) Serial.printf("usb: cable %04x:%04x, adapter code %d\n", usbser::vid(), usbser::pid(), portAdapterCode());
     else Serial.println("usb: no cable");
   }
@@ -488,9 +541,15 @@ void loop() {
   web::poll();
 #endif
   pumpInbound();
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+  pumpKbus();
+#else
   pumpStream();
 #ifdef MSLINK_GAUGE_FEED
   pumpGauge();
+#endif
+#endif
+#ifdef MSLINK_GAUGE_FEED
   gauge::poll();
 #endif
   // Blue blink: waiting for a phone. Steady red: USB build with no cable.

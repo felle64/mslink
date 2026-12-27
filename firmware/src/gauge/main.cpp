@@ -7,8 +7,13 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
+#include <esp_wifi.h>
 
 #include "display.h"
+
+#ifndef MSLINK_AP_CHANNEL
+#define MSLINK_AP_CHANNEL 1
+#endif
 
 struct __attribute__((packed)) CanFrame {
   uint32_t ts_ms;
@@ -37,6 +42,8 @@ static volatile uint8_t ctrlScreen, ctrlFlags, ctrlSeq;
 static volatile uint32_t ctrlMs;
 static volatile bool ctrlNew;
 static bool demoFromBridge = false;
+static uint8_t firstSender[6];
+static volatile uint32_t packets;
 
 static int16_t le16(const uint8_t *d) { return (int16_t)((d[1] << 8) | d[0]); }
 
@@ -44,10 +51,12 @@ static void onRecv(const uint8_t *mac, const uint8_t *data, int len) {
   if (len < 1) return;
   const CanPacket *pkt = (const CanPacket *)data;
   int count = pkt->count;
-  if (count > 14 || len < 1 + count * (int)sizeof(CanFrame)) return;
+  if (!count || count > 14 || len < 1 + count * (int)sizeof(CanFrame)) return;
   uint32_t now = millis();
+  bool recognized = false;
   for (int i = 0; i < count; i++) {
     const CanFrame &f = pkt->frames[i];
+    if (f.dlc > sizeof(f.data)) continue;
     if (f.id == DME2_ID && f.dlc >= 2 && f.data[1] != 0xFF) { rxCoolant = f.data[1] * 0.75f - 48.0f; coolantMs = now; }
     else if (f.id == DME1_ID && f.dlc >= 4) { rxRpm = (int)(((f.data[3] << 8) | f.data[2]) / 6.4f); rpmMs = now; }
     else if (f.id == VBAT_ID && f.dlc >= 2) { rxVbat = (uint16_t)le16(f.data) / 1000.0f; vbatMs = now; }
@@ -62,7 +71,12 @@ static void onRecv(const uint8_t *mac, const uint8_t *data, int len) {
         ctrlNew = true;
       }
       ctrlMs = now;
-    }
+    } else continue;
+    recognized = true;
+  }
+  if (recognized) {
+    if (!packets) memcpy(firstSender, mac, sizeof(firstSender));
+    ++packets;
   }
 }
 
@@ -71,14 +85,26 @@ static bool fresh(uint32_t ms) { return ms != 0 && millis() - ms < RX_TIMEOUT_MS
 void setup() {
   Serial.begin(115200);
   display::begin();
-  WiFi.mode(WIFI_STA);
+  if (!WiFi.mode(WIFI_STA)) {
+    Serial.println("gauge: Wi-Fi STA failed");
+    return;
+  }
   WiFi.disconnect();
   Serial.printf("\nMSLink gauge, MAC %s\n", WiFi.macAddress().c_str());
-  if (esp_now_init() != ESP_OK) Serial.println("ESP-NOW init failed");
-  else esp_now_register_recv_cb(onRecv);
+  esp_err_t err = esp_wifi_set_channel(MSLINK_AP_CHANNEL, WIFI_SECOND_CHAN_NONE);
+  if (err == ESP_OK) err = esp_now_init();
+  if (err == ESP_OK) err = esp_now_register_recv_cb(onRecv);
+  if (err != ESP_OK) Serial.printf("gauge: ESP-NOW setup failed: %s\n", esp_err_to_name(err));
+  else Serial.printf("gauge: ESP-NOW receiver ready, channel %d\n", WiFi.channel());
 }
 
 void loop() {
+  static bool loggedSender = false;
+  if (packets && !loggedSender) {
+    Serial.printf("gauge: first packet from %02X:%02X:%02X:%02X:%02X:%02X\n",
+                  firstSender[0], firstSender[1], firstSender[2], firstSender[3], firstSender[4], firstSender[5]);
+    loggedSender = true;
+  }
   if (ctrlNew) {
     ctrlNew = false;
     display::setScreen(ctrlScreen);
@@ -101,8 +127,10 @@ void loop() {
   static uint32_t lastPrint = 0;
   if (millis() - lastPrint > 2000) {
     lastPrint = millis();
-    Serial.printf("screen %d%s coolant=%.0f oil=%.0f iat=%.0f vbat=%.2f rpm=%d\n", display::screen(),
-                  display::demo() ? " demo" : "", rxCoolant, rxOil, rxIat, rxVbat, rxRpm);
+    Serial.printf("gauge: packets=%u screen=%d%s coolant=%.0f oil=%.0f iat=%.0f vbat=%.2f rpm=%.0f\n",
+                  packets, display::screen(), display::demo() ? " demo" : "",
+                  v.coolantOk ? v.coolant : NAN, v.oilOk ? v.oil : NAN, v.iatOk ? v.iat : NAN,
+                  v.vbatOk ? v.vbat : NAN, v.rpmOk ? v.rpm : NAN);
   }
   delay(15);
 }

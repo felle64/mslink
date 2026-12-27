@@ -19,6 +19,12 @@ namespace gauge {
 
 void begin();
 
+#ifdef MSLINK_KBUS_LISTEN_ONLY
+// Repeat fresh cluster values using the same two IDs as the DS2 sender.
+void onKbusByte(uint8_t byte);
+void resetKbus();
+#endif
+
 // Feed every DS2 reply the bridge receives. Only an MS42 general-values reply
 // (12 26 A0 ...) is used, and only after the DME has identified as an MS42.
 void onReply(const uint8_t *req, size_t reqLen, const uint8_t *resp, size_t respLen);
