@@ -27,6 +27,7 @@ struct DashView: View {
                         }
                     }
                     graph
+                    RoundGaugeCard()
                     if showRaw { rawBytes }
                 }
                 .padding()

@@ -37,6 +37,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.felle64.mslink
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon  # drawn by tools/make_icon.py
         CODE_SIGN_STYLE: Automatic
         # Set your team here or in Xcode (Signing & Capabilities) to run on a phone.
         DEVELOPMENT_TEAM: ""

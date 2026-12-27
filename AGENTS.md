@@ -28,6 +28,16 @@ load: millivolts between those grounds, with and without the Mac. Next: confirm
 part 7500255, live values and the gauge, then repeat a cold start. The server
 sends ident by itself, so keep it off the body K-Bus.
 
+**iOS app: round gauge buttons added.** The Gauges tab now has Classic,
+Digital, RPM and Demo (`App/Sources/Views/RoundGaugeCard.swift`), using the
+existing `setGauge`. Installed XcodeGen with Homebrew. Unsigned simulator and
+device builds pass, 16 DS2Kit tests pass, and demo mode and the disabled
+buttons were checked in an iPhone 15 Pro Max simulator. A signed Release
+build is installed on the owner's iPhone (team passed on the command line, not
+saved in `project.yml`). Not tested: BLE and the buttons on the real gauge.
+The app icon is drawn by `App/tools/make_icon.py` (Pillow) into
+`App/Resources/Assets.xcassets`. The owner will test in the car later.
+
 **K-Bus is parked.** The owner will return to it once a separate chip
 arrives (part not named yet). Continue on branch `kbus-listen-only`. The
 listen-only code is also in `main` but stays off without

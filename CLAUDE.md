@@ -279,8 +279,8 @@ code; CI builds it on Linux.
   speedometer in the 0x0B 0x03 reply. Only after that, wire it to
   `Values.speed` / `speedOk` and the gauge feed (and add it to the byte map in
   all three places).
-- iOS app: `BLEBridge.setGauge(_:demo:)` exists, but there are no buttons
-  for it in the app yet.
+- iOS app: the round gauge buttons (`RoundGaugeCard.swift`, Gauges tab) still
+  need a test against the real bridge and gauge.
 - Separate boards: server on new N16R8 (`esp32s3-usb`), receiver on the
   existing round-display board (`gauge`). Verify the receiver separately.
 
