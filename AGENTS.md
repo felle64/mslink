@@ -28,6 +28,12 @@ load: millivolts between those grounds, with and without the Mac. Next: confirm
 part 7500255, live values and the gauge, then repeat a cold start. The server
 sends ident by itself, so keep it off the body K-Bus.
 
+**K-Bus is parked.** The owner will return to it once a separate chip
+arrives (part not named yet). Continue on branch `kbus-listen-only`. The
+listen-only code is also in `main` but stays off without
+`-DMSLINK_KBUS_LISTEN_ONLY`. Until then the server stays on the DME
+diagnostic line with the normal build.
+
 ### Earlier — 2026-12-26 · Codex
 
 **Passive K-Bus to ESP-NOW (server image since replaced).** At the owner's request,
