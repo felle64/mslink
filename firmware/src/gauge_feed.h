@@ -29,7 +29,11 @@ void resetKbus();
 // (12 26 A0 ...) is used, and only after the DME has identified as an MS42.
 void onReply(const uint8_t *req, size_t reqLen, const uint8_t *resp, size_t respLen);
 
+// True for a positive reply from the DME (address 12) that starts with a 7-digit part number.
+bool isDmeIdent(const uint8_t *resp, size_t respLen);
+
 // Feed the ident reply (12 04 00 16). Returns true if the part number is a known MS42.
+// Anything that is not an ident of the DME is ignored.
 bool onIdent(const uint8_t *resp, size_t respLen);
 
 bool dmeIsMs42();

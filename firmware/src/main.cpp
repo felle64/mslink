@@ -235,13 +235,8 @@ static size_t readExact(uint8_t *dst, size_t n, uint32_t firstMs, uint32_t inter
 
 // One DS2 request/response. Frame layout: [addr][len][data...][xor].
 // The second byte is the total frame length, which is how the response is sized.
-static KErr ds2Transact(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
+static KErr ds2Exchange(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
                         uint8_t *resp, size_t *respLen) {
-  *respLen = 0;
-  if (reqLen < 3 || reqLen > 255 || req[1] != reqLen) return E_BAD_REQUEST;
-
-  if (!portReady()) return E_NO_ADAPTER;
-
   portDrain();  // drop stale bytes
   portWrite(req, reqLen);
 
@@ -259,9 +254,45 @@ static KErr ds2Transact(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
   *respLen = total;
   if (xorChecksum(resp, total - 1) != resp[total - 1]) return E_CHECKSUM;
 #ifdef MSLINK_GAUGE_FEED
-  if (reqLen == 4 && req[2] == 0x00) gauge::onIdent(resp, total);  // ident, from the phone or us
+  if (reqLen == 4 && req[0] == 0x12 && req[2] == 0x00) gauge::onIdent(resp, total);  // ident, from the phone or us
   else gauge::onReply(req, reqLen, resp, total);
 #endif
+  return E_NONE;
+}
+
+// DS2 replies don't say which request they answer. After a failed exchange the
+// reply may still arrive and be taken for the next one, and so on: with a fast
+// stream every later poll then succeeds with the previous reply. So this stays
+// set until settleLine() has seen a quiet line.
+static bool replyOwed = false;
+static uint32_t lineUsedAt = 0;
+
+static KErr ds2Transact(const uint8_t *req, size_t reqLen, uint16_t timeoutMs,
+                        uint8_t *resp, size_t *respLen) {
+  *respLen = 0;
+  if (reqLen < 3 || reqLen > 255 || req[1] != reqLen) return E_BAD_REQUEST;
+  if (!portReady()) return E_NO_ADAPTER;
+  KErr e = ds2Exchange(req, reqLen, timeoutMs, resp, respLen);
+  if (e != E_NONE) replyOwed = true;
+  lineUsedAt = millis();
+  return e;
+}
+
+// Before a phone's one-off request (fault read, clear): if an earlier reply may
+// still be coming, wait until the line has been quiet for SETTLE_MS. Clients give
+// up after 2.5 s, so SETTLE_MAX_MS plus a 1 s DS2 timeout has to fit in that.
+// The longest real reply delay is not measured yet; 400 ms is an assumption.
+static const uint32_t SETTLE_MS = 400, SETTLE_MAX_MS = 900;
+
+static KErr settleLine() {
+  if (!replyOwed || !portReady()) return E_NONE;
+  const uint32_t start = millis();
+  while (millis() - lineUsedAt < SETTLE_MS || portAvailable()) {
+    if (portAvailable()) { portDrain(); lineUsedAt = millis(); }
+    if (millis() - start > SETTLE_MAX_MS) return E_ECHO_MISMATCH;  // other traffic: don't send into it
+    delay(1);
+  }
+  replyOwed = false;
   return E_NONE;
 }
 
@@ -304,7 +335,8 @@ static void handleMessage(uint8_t type, const uint8_t *p, size_t len) {
       uint8_t resp[260];
       size_t rl = 0;
       led(0, 40, 0);
-      KErr e = ds2Transact(p + 2, len - 2, timeoutMs, resp, &rl);
+      KErr e = settleLine();
+      if (e == E_NONE) e = ds2Transact(p + 2, len - 2, timeoutMs, resp, &rl);
       led(0, 0, 0);
       if (e == E_NONE) sendMsg(R_TRANSACT, resp, rl);
       else sendError(e);
@@ -412,7 +444,7 @@ static void pumpKbus() {
 // Polls on its own whenever the phone is not streaming (connected or not).
 // Everything runs in loop(), so this never overlaps a phone TRANSACT.
 static void pumpGauge() {
-  static bool identDone = false;  // got any ident reply; MS42 or not
+  static bool identDone = false;  // got a real ident; MS42 or not
   static uint32_t nextAt = 0;
   if (streaming || !portReady()) return;
   if ((int32_t)(millis() - nextAt) < 0) return;
@@ -423,10 +455,11 @@ static void pumpGauge() {
   if (!identDone) {
     static const uint8_t IDENT[] = {0x12, 0x04, 0x00, 0x16};
     KErr e = ds2Transact(IDENT, sizeof(IDENT), 300, resp, &rl);
-    identDone = e == E_NONE;
+    identDone = e == E_NONE && gauge::isDmeIdent(resp, rl);  // busy, refused or a late reply: ask again
     if (identDone) Serial.printf("dme: part %.7s, %s\n", (const char *)resp + 3, gauge::dmeIsMs42() ? "MS42, gauge feed on" : "not a known MS42, gauge feed off");
+    else if (e == E_NONE) Serial.printf("dme: no usable ident (address %02x, status %02x), retry in 5 s\n", resp[0], resp[2]);
     else Serial.printf("dme: no ident reply (err %d), retry in 5 s\n", e);
-    nextAt = millis() + (identDone ? 0 : 5000);  // car off: try again in 5 s
+    nextAt = millis() + (identDone ? 0 : 5000);  // car off or DME busy: try again in 5 s
     return;
   }
   static const uint8_t GENERAL[] = {0x12, 0x05, 0x0B, 0x03, 0x1F};
