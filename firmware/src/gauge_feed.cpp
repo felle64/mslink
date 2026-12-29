@@ -66,8 +66,15 @@ void begin() {
   Serial.printf("gauge: ESP-NOW ready, channel %d, STA MAC %s\n", WiFi.channel(), WiFi.macAddress().c_str());
 }
 
+bool isDmeIdent(const uint8_t *r, size_t n) {
+  if (n < 3 + 7 + 1 || r[0] != 0x12 || r[2] != 0xA0) return false;
+  for (int i = 3; i < 10; i++)
+    if (r[i] < '0' || r[i] > '9') return false;
+  return true;
+}
+
 bool onIdent(const uint8_t *r, size_t n) {
-  if (n < 3 + 7 + 1 || r[2] != 0xA0) return false;
+  if (!isDmeIdent(r, n)) return false;  // another control unit, or no ident at all
   ms42 = false;
   for (const char *pn : MS42_PARTS)
     if (memcmp(r + 3, pn, 7) == 0) ms42 = true;

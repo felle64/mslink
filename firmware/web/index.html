@@ -145,7 +145,7 @@ const xor = a => a.reduce((x, y) => x ^ y, 0);
 function frame(addr, data) { const f = [addr, data.length + 3, ...data]; f.push(xor(f)); return f; }
 function log(s) { const l = $("log"); l.textContent = new Date().toLocaleTimeString() + "  " + s + "\n" + l.textContent.slice(0, 4000); }
 
-let ws, rx = new Uint8Array(0), streaming = false, wantLive = false, pending = null;
+let ws, rx = new Uint8Array(0), streaming = false, pending = null;
 let rec = null, frames = [], t0 = 0, errCount = 0;
 
 function connect() {
@@ -158,7 +158,9 @@ function connect() {
   };
   ws.onclose = () => {
     $("dot").classList.remove("on"); $("status").textContent = "reconnecting…";
+    rx = new Uint8Array(0);
     streaming = false; setLiveButton();
+    resetLive("Disconnected. Start live data again after reconnecting.");
     if (pending) { pending.reject("disconnected"); pending = null; }
     setTimeout(connect, 1500);
   };
@@ -192,10 +194,12 @@ function request(type, payload, replyType, timeoutMs = 2500) {
 }
 
 function onMsg(type, p) {
-  if (type === R.STREAM) return onLive(p.slice(4));
+  if (type === R.STREAM) return streaming && onLive(p.slice(4));
   if (type === R.ERR && streaming && !pending) {
-    errCount++; $("liveErr").textContent = `Error: ${ERRS[p[0]] || p[0]} (${errCount})`; return;
+    resetLive(`Error: ${ERRS[p[0]] || p[0]} (${++errCount})`); return;
   }
+  // A poll already in flight can fail just before the bridge acknowledges STOP.
+  if (type === R.ERR && pending?.replyType === R.STOP) return;
   if (type === R.STOP && !pending) return;
   if (pending && (type === pending.replyType || type === R.ERR)) {
     const pd = pending; pending = null;
@@ -228,20 +232,48 @@ function level(c, v) {
   const hit = t => t !== undefined && (c.low ? v <= t : v >= t);
   return hit(c.red) ? "red" : hit(c.warn) ? "warn" : "";
 }
+// Expire the last sample even when the socket stays open but the bridge goes quiet.
+const LIVE_TIMEOUT_MS = 1000;
+let liveTimeout;
+function resetLive(reason = "") {
+  clearTimeout(liveTimeout);
+  frames = [];
+  $("rate").textContent = "";
+  $("frame").textContent = "—";
+  $("liveErr").textContent = reason;
+  for (const c of CH) {
+    const el = tiles[c.id];
+    el.querySelector(".val").textContent = "—";
+    el.className = "tile" + (c.id === "rpm" ? " rpm" : "");
+    if (c.id === "rpm") el.querySelector(".bar > div").style.width = "0%";
+  }
+}
+function expectLive() {
+  clearTimeout(liveTimeout);
+  liveTimeout = setTimeout(() => resetLive("No live data for 1 second. Waiting for the DME."), LIVE_TIMEOUT_MS);
+}
 function onLive(b) {
+  if (b.length !== 38 || !wellFormed(b) || b[2] !== 0xA0) {
+    resetLive(refusal(b) || "Unexpected live reply.");
+    return;
+  }
+  expectLive();
+  showFrame(b);
+  if (rec) rec.push(`${((performance.now() - t0) / 1000).toFixed(3)},${hex(b).replace(/ /g, "")}`);
+}
+// Also used by the demo, whose rows are cut short and never enter the CSV.
+function showFrame(b) {
   const now = performance.now();
   frames.push(now); while (frames.length && now - frames[0] > 2000) frames.shift();
   $("rate").textContent = `${(frames.length / 2).toFixed(1)} Hz`;
   $("frame").textContent = hex(b);
   $("liveErr").textContent = "";
-  if (b.length < 25 || b[2] !== 0xA0) return;
   for (const c of CH) {
     const v = c.f(b), el = tiles[c.id];
     el.querySelector(".val").textContent = v.toFixed(c.d);
     el.className = "tile" + (c.id === "rpm" ? " rpm " : " ") + level(c, v);
     if (c.id === "rpm") el.querySelector(".bar > div").style.width = Math.min(100, v / c.max * 100) + "%";
   }
-  if (rec) rec.push(`${((now - t0) / 1000).toFixed(3)},${hex(b).replace(/ /g, "")}`);
 }
 function setLiveButton() {
   $("btnLive").textContent = streaming ? "Stop" : "Start";
@@ -251,14 +283,20 @@ async function startLive() {
   errCount = 0;
   send(M.STREAM, [0, 0, 300 >> 8, 300 & 255, ...LIVE_REQ]);
   streaming = true; setLiveButton();
+  resetLive("Waiting for the DME.");
+  expectLive();
 }
 async function stopLive() {
   if (!streaming) return;
   streaming = false; setLiveButton();
-  try { await request(M.STOP, [], R.STOP); } catch (e) {}
+  resetLive();
+  await request(M.STOP, [], R.STOP);
   await new Promise(r => setTimeout(r, 150));  // let the last poll finish
 }
-$("btnLive").onclick = async () => { wantLive = !streaming; wantLive ? await startLive() : await stopLive(); };
+$("btnLive").onclick = async () => {
+  try { streaming ? await stopLive() : await startLive(); }
+  catch (e) { resetLive(String(e)); }
+};
 $("btnRec").onclick = () => {
   if (!rec) { rec = []; t0 = performance.now(); $("btnRec").textContent = "Save log"; return; }
   // mslink log format: the iOS app and mslive's tools can replay it
@@ -279,16 +317,18 @@ function stopDemo() {
   clearTimeout(demoTimer); demoTimer = null;
   $("btnDemo").textContent = "Demo"; $("btnLive").disabled = false; $("rate").textContent = "";
   $("status").textContent = ws && ws.readyState === 1 ? "connected" : "reconnecting…";
+  resetLive();  // demo values must not stay on screen as if they were live
   sendGauge();
 }
 async function startDemo() {
-  await stopLive();
+  // Late frames are ignored once streaming is off, so a missing STOP reply is harmless here.
+  try { await stopLive(); } catch (e) { log("demo: " + e); }
   const rows = DEMO.split(",").map(r => {
     const [dt, h] = r.split(":");
     return [Math.min(+dt, 1000), Uint8Array.from(h.match(/../g), x => parseInt(x, 16))];
   });
   let i = 0;
-  const step = () => { onLive(rows[i][1]); i = (i + 1) % rows.length; demoTimer = setTimeout(step, rows[i][0] || 100); };
+  const step = () => { showFrame(rows[i][1]); i = (i + 1) % rows.length; demoTimer = setTimeout(step, rows[i][0] || 100); };
   $("btnDemo").textContent = "Stop demo"; $("btnLive").disabled = true;
   $("status").textContent = "demo · real MS42 log";
   step();
@@ -315,49 +355,94 @@ document.querySelectorAll("[data-screen]").forEach(b => b.onclick = () => {
 });
 showGaugeScreen();
 
-// One-off request: pauses live data, then resumes it.
-async function oneShot(data) {
-  const resume = streaming;
-  await stopLive();
+// One-off request: pauses live data, then resumes it. A busy DME is asked again
+// up to `retries` times. Only for reads: never repeat a clear.
+// Keep the stop, transaction and restart together, including any wait before retry.
+async function oneShot(data, retries = 0, address = 0x12) {
+  const controls = ["btnClear", "btnIdent", "btnFaults", "btnRaw", "btnLive", "btnDemo", "btnPing", "echo"].map($);
+  const resume = streaming, socket = ws;
+  controls.forEach(button => button.disabled = true);
   try {
-    const f = frame(0x12, data);
-    return await request(M.TRANSACT, [1000 >> 8, 1000 & 255, ...f], R.TRANSACT);
-  } finally { if (resume) await startLive(); }
+    await stopLive();
+    const f = frame(address, data);
+    for (;;) {
+      if (socket !== ws) throw "disconnected";
+      const r = await request(M.TRANSACT, [1000 >> 8, 1000 & 255, ...f], R.TRANSACT);
+      if (!wellFormed(r) || r[2] !== 0xA1 || retries-- <= 0) return r;
+      await new Promise(done => setTimeout(done, 300));
+    }
+  } finally {
+    controls.forEach(button => button.disabled = false);
+    $("btnLive").disabled = !!demoTimer;
+    if (resume && socket === ws && ws.readyState === 1) {
+      try { await startLive(); } catch (e) { resetLive(String(e)); }
+    }
+  }
+}
+
+// Byte 2 of a DS2 reply is the status. Only A0 means the DME did what was asked.
+const REFUSALS = { 0xA1: "The DME is busy.", 0xA2: "The DME refused the request.",
+  0xB0: "The DME refused the request (bad parameter).", 0xFF: "The DME does not know this request." };
+const wellFormed = r => r.length >= 4 && r[0] === 0x12 && r[1] === r.length && xor(r) === 0;
+const refusal = r => wellFormed(r) ? REFUSALS[r[2]] : undefined;
+const unexpected = r => `Unexpected reply (${r.length ? hex(r) : "empty"}).`;
+
+// Fault reply of an MS42: A0, count, then 10 bytes per entry, or a single 00 when it
+// sends no entries. Returns null for anything else, such as a late live-data frame.
+function parseFaults(r) {
+  if (!wellFormed(r) || r[2] !== 0xA0 || r.length < 5) return null;
+  const count = r[3], body = Array.from(r.slice(4, -1)), entries = [];
+  if (body.length === 0 || (body.length === 1 && body[0] === 0)) return { count, entries };
+  if (body.length % 10 || body.length / 10 > count) return null;
+  while (body.length) entries.push(body.splice(0, 10));
+  return { count, entries };
 }
 
 // ---- faults / ident ----
 $("btnIdent").onclick = async () => {
-  $("faultErr").textContent = "";
+  $("faultErr").textContent = ""; $("identOut").innerHTML = "";
   try {
     const r = await oneShot([0x00]);
+    const no = refusal(r);
+    if (no) throw no + " Try again.";
     const txt = String.fromCharCode(...r.slice(3, -1).map(c => c >= 32 && c < 127 ? c : 32)).trim();
-    const pn = txt.slice(0, 7);
+    const pn = String.fromCharCode(...r.slice(3, -1).slice(0, 7));
+    if (!wellFormed(r) || r[2] !== 0xA0 || !/^\d{7}$/.test(pn)) throw unexpected(r) + " Try again.";
     const fam = { "1429764": "MS42", "1430844": "MS42", "7526753": "MS42", "7500255": "MS42",
       "7511570": "MS43", "7519308": "MS43", "7545150": "MS43", "7551615": "MS43" }[pn] || "unknown DME";
-    $("identOut").innerHTML = `<div class="kv"><span>Part number</span><span>${pn} · ${fam}</span></div><div class="mono">${txt}</div>`;
+    $("identOut").innerHTML = `<div class="kv"><span>Part number</span><span>${pn} · ${fam}</span></div><div class="mono"></div>`;
+    $("identOut").querySelector(".mono").textContent = txt;
   } catch (e) { $("faultErr").textContent = "Ident: " + e; }
 };
 $("btnFaults").onclick = async () => {
-  $("faultErr").textContent = "";
+  $("faultErr").textContent = ""; $("faultOut").innerHTML = "";  // no old count next to an error
   try {
-    const r = await oneShot([0x04]);
-    const p = Array.from(r.slice(3, -1)), n = p[0] || 0, body = p.slice(1);
+    const r = await oneShot([0x04], 3);
+    const no = refusal(r);
+    if (no) throw no + " The faults were not read. Try again.";
+    const m = parseFaults(r);
+    if (!m) throw unexpected(r) + " The faults were not read. Try again.";
+    const n = m.count;
     let html = `<h2>${n} fault${n === 1 ? "" : "s"} stored</h2>`;
-    if (n > 0 && body.length % n === 0) {
-      const sz = body.length / n;
-      for (let i = 0; i < n; i++) {
-        const e = body.slice(i * sz, (i + 1) * sz);
-        html += `<div class="kv"><span>Code ${hex([e[0]])}</span><span class="mono">${hex(e)}</span></div>`;
-      }
-    }
+    for (const e of m.entries)
+      html += `<div class="kv"><span>Code ${hex([e[0]])}</span><span class="mono">${hex(e)}</span></div>`;
+    if (m.entries.length < n) html += `<p class="note">The DME sent details for ${m.entries.length} of ${n}.</p>`;
     html += `<div class="mono">${hex(r)}</div>`;
     $("faultOut").innerHTML = html;
   } catch (e) { $("faultErr").textContent = "Read faults: " + e; }
 };
 $("btnClear").onclick = async () => {
   if (!confirm("Clear the DME's fault memory? Read and note the faults first.")) return;
-  try { const r = await oneShot([0x05]); $("faultOut").innerHTML = `<div class="mono">Cleared: ${hex(r)}</div>`; }
-  catch (e) { $("faultErr").textContent = "Clear: " + e; }
+  $("faultErr").textContent = ""; $("faultOut").innerHTML = "";
+  let problem;
+  try {
+    const r = await oneShot([0x05]);
+    const no = refusal(r);
+    if (no) problem = no + " The faults were not cleared.";
+    else if (!wellFormed(r) || r[2] !== 0xA0 || r.length !== 4) problem = unexpected(r) + " Clearing is not confirmed. Read the faults again.";
+    else $("faultOut").innerHTML = `<div class="mono">Cleared: ${hex(r)}</div>`;
+  } catch (e) { problem = e + ". Clearing is not confirmed. Read the faults again."; }
+  if (problem) $("faultErr").textContent = "Clear: " + problem;
 };
 
 // ---- bridge ----
@@ -370,11 +455,8 @@ $("btnRaw").onclick = async () => {
   let data = b.slice(2);
   if (b[1] === b.length && xor(b.slice(0, -1)) === b[b.length - 1]) data = b.slice(2, -1);
   try {
-    const resume = streaming; await stopLive();
-    const f = frame(b[0], data);
-    log("→ " + hex(f));
-    try { log("← " + hex(await request(M.TRANSACT, [1000 >> 8, 1000 & 255, ...f], R.TRANSACT))); }
-    finally { if (resume) await startLive(); }
+    log("→ " + hex(frame(b[0], data)));
+    log("← " + hex(await oneShot(data, 0, b[0])));
   } catch (e) { log("raw: " + e); }
 };
 

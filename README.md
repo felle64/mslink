@@ -18,6 +18,12 @@ DME ──K-line (DS2, 9600 8E1)── ESP32 bridge ──BLE── iPhone app
 small web page with live gauges, recording to CSV, ident, fault memory and a
 raw DS2 request box. See [CLAUDE.md](CLAUDE.md) for flashing steps.
 
+In the browser, a missing sample blanks live readings after one second.
+A refused reply, a malformed frame or a disconnect clears them immediately.
+Only valid MS42 general-value replies enter the CSV. A busy fault read can
+retry three times. Clear requires confirmation and is sent once. If clearing
+is unconfirmed, read the faults again.
+
 ## What's in the repo
 
 | Path | What |
@@ -63,6 +69,11 @@ raw DS2 request box. See [CLAUDE.md](CLAUDE.md) for flashing steps.
   fixed later and old logs decoded again.
 
 ## Build
+
+**Bridge and browser tests** run offline with Node.js 22+ and a C++17 compiler.
+Run `node --test firmware/test/*.test.cjs` from the repository root. The
+tests use simulated replies with and without cable echo. The 400 ms quiet
+interval after a failed transaction still needs verification on hardware.
 
 **DS2Kit tests** (any OS):
 ```bash
